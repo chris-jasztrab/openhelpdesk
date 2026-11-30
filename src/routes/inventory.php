@@ -537,6 +537,7 @@ $router->post('/inventory/labels/settings', function () {
         'f2'     => $num('f2', 4, 40),
         'fields' => array_values(array_intersect(['tag', 'name', 'model', 'serial'], array_map('strval', (array) ($_POST['fields'] ?? [])))),
         'stock'  => mb_substr(trim((string) ($_POST['stock'] ?? '')), 0, 300),
+        'split'  => empty($_POST['split']) ? 0 : 1, // two labels per asset: QR, then text
     ];
     if ($isCustom) {
         $profile['name'] = $name !== '' ? $name : (string) ($all[$key]['name'] ?? 'Custom');

@@ -11,6 +11,11 @@ To release a new version: update `config/version.php`, add a dated entry below u
 
 ---
 
+## 2.246.0 &mdash; 2026-11-30
+
+### Added
+- **Two labels per asset on the Print QR labels page.** For labels too small to hold the QR code and the text side by side, a new *Two labels per asset* switch prints the QR code on one label and the tag, name, model and serial on the next. On the text label the fonts shrink automatically until the longest line fits, so a long system name is never cut off. Set *Tag pt* and *Text pt* to the largest size you want and smaller labels scale down from there. The switch is saved per printer with *Save for this printer*, and the label count shows the doubled total.
+
 ## 2.245.2 &mdash; 2026-11-24
 
 ### Fixed

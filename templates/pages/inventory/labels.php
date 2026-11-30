@@ -17,7 +17,7 @@ $breadcrumbs = [
         <h2 class="fw-bold mb-0"><i class="bi bi-qr-code me-2 text-muted"></i>Print QR labels</h2>
         <div class="d-flex gap-2 align-items-center flex-wrap">
             <?php if (!empty($assets)): ?>
-            <span class="badge bg-secondary fs-6"><?= number_format(count($assets)) ?> label<?= count($assets) === 1 ? '' : 's' ?></span>
+            <span class="badge bg-secondary fs-6" id="lblCount"><?= number_format(count($assets)) ?> label<?= count($assets) === 1 ? '' : 's' ?></span>
             <?php if (count($assets) === 2000): ?><span class="badge bg-warning text-dark fs-6" title="A print run caps at 2,000 labels — narrow the filter for the rest">capped at 2,000</span><?php endif; ?>
             <button type="button" class="btn btn-sm text-white" style="background:var(--ld-primary);" onclick="window.print()">
                 <i class="bi bi-printer me-1"></i>Print
@@ -92,6 +92,12 @@ $breadcrumbs = [
                         <?php endforeach; ?>
                     </div>
                 </div>
+                <div class="col-auto">
+                    <div class="form-label small fw-semibold mb-1">Layout</div>
+                    <label class="form-check form-switch m-0 small pb-1" title="For small labels: the QR code prints on one label and the tag, name and other text on a second one. The text shrinks to fit the label.">
+                        <input type="checkbox" class="form-check-input" id="lblSplit"> Two labels per asset
+                    </label>
+                </div>
                 <div class="col-auto ms-auto">
                     <button type="button" class="btn btn-sm btn-outline-secondary" id="lblSave" title="Save this layout for the selected printer and make it the default">
                         <i class="bi bi-save me-1"></i>Save for this printer
@@ -155,8 +161,12 @@ $breadcrumbs = [
 }
 .al-qr, .al-qr svg { width: var(--lq); height: var(--lq); flex: 0 0 auto; display: block; }
 .al-text { min-width: 0; line-height: 1.15; }
-.al-tag  { font-family: var(--bs-font-monospace, monospace); font-weight: 700; font-size: var(--f1); }
-.al-line { font-size: var(--f2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* --fs is the per-label shrink factor the two-label layout sets (see fitText). */
+.al-tag  { font-family: var(--bs-font-monospace, monospace); font-weight: 700; font-size: calc(var(--f1) * var(--fs, 1)); white-space: nowrap; }
+.al-line { font-size: calc(var(--f2) * var(--fs, 1)); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* Two labels per asset: a QR-only label followed by a text-only one, both centred. */
+#labelSheet.split .asset-label { justify-content: center; }
+#labelSheet.split .al-text { text-align: center; }
 #labelSheet.hide-tag .al-f-tag, #labelSheet.hide-name .al-f-name,
 #labelSheet.hide-model .al-f-model, #labelSheet.hide-serial .al-f-serial { display: none; }
 
@@ -204,7 +214,7 @@ $breadcrumbs = [
 
     function defaultsFor(key) {
         var p = PRESETS[key];
-        return { w: p.w, h: p.h, pad: 2, qr: Math.min(Math.round((p.h - 4) * 2) / 2, 26), f1: 11, f2: 7, fields: FIELDS.slice(), stock: p.stock || '' };
+        return { w: p.w, h: p.h, pad: 2, qr: Math.min(Math.round((p.h - 4) * 2) / 2, 26), f1: 11, f2: 7, fields: FIELDS.slice(), stock: p.stock || '', split: 0 };
     }
     function profileFor(key) {
         var d = defaultsFor(key), s = SAVED[key] || {};
@@ -215,11 +225,47 @@ $breadcrumbs = [
         Object.keys(inputs).forEach(function (k) { v[k] = parseFloat(document.getElementById(inputs[k]).value) || 0; });
         v.fields = Array.prototype.filter.call(document.querySelectorAll('.lbl-field'), function (c) { return c.checked; })
             .map(function (c) { return c.value; });
+        v.split = splitBox.checked ? 1 : 0;
         return v;
+    }
+    /* Two-label layout: move each asset's text block onto a label of its own
+       right after the QR label (and back again when switched off). */
+    function setSplit(on) {
+        sheet.classList.toggle('split', on);
+        sheet.querySelectorAll('.al-text').forEach(function (t) {
+            var own = t.parentNode, isOwn = own.classList.contains('al-text-only');
+            if (on && !isOwn) {
+                var d = document.createElement('div');
+                d.className = 'asset-label al-text-only';
+                own.after(d);
+                d.appendChild(t);
+            } else if (!on && isOwn) {
+                own.previousElementSibling.appendChild(t);
+                own.remove();
+            }
+            t.style.removeProperty('--fs');
+        });
+        var n = sheet.querySelectorAll('.asset-label').length, c = document.getElementById('lblCount');
+        if (c) c.textContent = n.toLocaleString() + ' label' + (n === 1 ? '' : 's');
+    }
+    /* Shrink each text label's fonts until its widest line and its full height
+       fit inside the label. Lines are nowrap, so size scales linearly: measure
+       everything at full size first, then write — one layout for the whole run. */
+    function fitText(p) {
+        var PX = 96 / 25.4, availW = (p.w - 2 * p.pad) * PX, availH = (p.h - 2 * p.pad) * PX;
+        var texts = Array.prototype.slice.call(sheet.querySelectorAll('.al-text-only .al-text'));
+        var scales = texts.map(function (t) {
+            var w = 0;
+            for (var i = 0; i < t.children.length; i++) w = Math.max(w, t.children[i].scrollWidth);
+            var s = Math.min(availW / (w || 1), availH / (t.offsetHeight || 1));
+            return s < 1 ? Math.max(0.2, s * 0.97) : 1;
+        });
+        texts.forEach(function (t, i) { scales[i] < 1 ? t.style.setProperty('--fs', scales[i].toFixed(3)) : t.style.removeProperty('--fs'); });
     }
     function fillForm(p) {
         Object.keys(inputs).forEach(function (k) { document.getElementById(inputs[k]).value = p[k]; });
         document.querySelectorAll('.lbl-field').forEach(function (c) { c.checked = p.fields.indexOf(c.value) !== -1; });
+        splitBox.checked = !!+p.split;
         var key = presetSel.value;
         document.getElementById('lblStock').value = p.stock || '';
         document.getElementById('lblName').value = (SAVED[key] && SAVED[key].name) || '';
@@ -236,9 +282,12 @@ $breadcrumbs = [
         sheet.style.setProperty('--f2', p.f2 + 'pt');
         FIELDS.forEach(function (f) { sheet.classList.toggle('hide-' + f, p.fields.indexOf(f) === -1); });
         document.getElementById('pageStyle').textContent = '@page { size: ' + p.w + 'mm ' + p.h + 'mm; margin: 0; }';
+        setSplit(!!p.split);
+        if (p.split) fitText(p);
     }
 
-    var presetSel = document.getElementById('lblPreset');
+    var presetSel = document.getElementById('lblPreset'), splitBox = document.getElementById('lblSplit');
+    splitBox.addEventListener('change', apply);
     presetSel.addEventListener('change', function () { fillForm(profileFor(presetSel.value)); apply(); });
     Object.keys(inputs).forEach(function (k) { document.getElementById(inputs[k]).addEventListener('input', apply); });
     document.querySelectorAll('.lbl-field').forEach(function (c) { c.addEventListener('change', apply); });
