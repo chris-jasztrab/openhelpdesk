@@ -143,36 +143,76 @@ class Assets
     }
 
     /**
-     * Every live asset combined with this one: assets checked out to another
-     * asset travel with it (a monitor checked out to its computer). Walks up
-     * to the top asset, then collects everything checked out beneath it.
-     * Returns ids, top asset first; includes $assetId when it is live.
+     * Every asset combined with this one (a computer and its monitor): the
+     * group's main asset first, then its live items by tag. Groups are flat —
+     * items point at the main asset via combined_with_id, never at each other.
      */
     public static function group(PDO $db, int $assetId): array
     {
-        $up = $db->prepare("SELECT assigned_id FROM assets WHERE id = ? AND assigned_type = 'asset' AND deleted_at IS NULL");
-        $root = $assetId;
-        $seen = [$root => true];
-        while (true) {
-            $up->execute([$root]);
-            $p = $up->fetchColumn();
-            if ($p === false || isset($seen[(int) $p])) {
-                break; // top reached, or a loop (A → B → A)
-            }
-            $root = (int) $p;
-            $seen[$root] = true;
+        $s = $db->prepare('SELECT t.id FROM assets a JOIN assets t ON t.id = a.combined_with_id AND t.deleted_at IS NULL WHERE a.id = ?');
+        $s->execute([$assetId]);
+        $top = (int) ($s->fetchColumn() ?: $assetId);
+        $s = $db->prepare('SELECT id FROM assets WHERE combined_with_id = ? AND deleted_at IS NULL ORDER BY asset_tag');
+        $s->execute([$top]);
+        return array_merge([$top], array_map('intval', $s->fetchAll(PDO::FETCH_COLUMN)));
+    }
+
+    /**
+     * Combine an item with an asset (joins that asset's group). Anything
+     * already combined with the item comes along, and every moved item takes
+     * the group's assignment — checked out to the same person, location or
+     * asset, or checked in when the group's main asset is not checked out.
+     * Caller owns the transaction. Returns the tags that joined.
+     */
+    public static function combine(PDO $db, int $itemId, int $withId, ?int $userId): array
+    {
+        $group = self::group($db, $withId);
+        if (in_array($itemId, $group, true)) {
+            throw new InvalidArgumentException($itemId === $withId ? 'An asset cannot be combined with itself.' : 'That item is already part of this asset.');
         }
-        $down = $db->prepare("SELECT id FROM assets WHERE assigned_type = 'asset' AND assigned_id = ? AND deleted_at IS NULL ORDER BY asset_tag");
-        $ids  = [$root];
-        for ($i = 0; $i < count($ids); $i++) {
-            $down->execute([$ids[$i]]);
-            foreach ($down->fetchAll(PDO::FETCH_COLUMN) as $c) {
-                if (!in_array((int) $c, $ids, true)) {
-                    $ids[] = (int) $c;
-                }
-            }
+        $top = $group[0];
+        $s = $db->prepare("SELECT a.id, a.asset_tag, a.assigned_type, a.assigned_id, pa.asset_tag AS assigned_asset_tag
+                           FROM assets a LEFT JOIN assets pa ON a.assigned_type = 'asset' AND pa.id = a.assigned_id
+                           WHERE a.deleted_at IS NULL AND (a.id IN (?, ?) OR a.combined_with_id = ?) ORDER BY a.asset_tag");
+        $s->execute([$top, $itemId, $itemId]);
+        $rows = array_column($s->fetchAll(PDO::FETCH_ASSOC), null, 'id');
+        if (!isset($rows[$top], $rows[$itemId])) {
+            throw new InvalidArgumentException('Both assets must exist and not be deleted.');
         }
-        return $ids;
+        $main = $rows[$top];
+        unset($rows[$top]);
+        $target = $main['assigned_type'] === null ? null
+            : self::target($db, $main['assigned_type'], $main['assigned_type'] === 'asset' ? (string) $main['assigned_asset_tag'] : (int) $main['assigned_id'], [$top, ...array_keys($rows)]);
+
+        $db->prepare('UPDATE assets SET combined_with_id = ? WHERE id IN (' . implode(',', array_fill(0, count($rows), '?')) . ')')
+           ->execute([$top, ...array_keys($rows)]);
+        foreach ($rows as $id => $r) {
+            self::logHistory($db, $id, 'combined', ['with' => ['id' => $top, 'tag' => $main['asset_tag']]], $userId);
+            self::logHistory($db, $top, 'combined', ['item' => ['id' => $id, 'tag' => $r['asset_tag']]], $userId);
+            if ($r['assigned_type'] === $main['assigned_type'] && (int) $r['assigned_id'] === (int) $main['assigned_id']) {
+                continue;
+            }
+            $target ? self::assign($db, $id, $main['assigned_type'], $target, $userId, 'Combined with ' . $main['asset_tag'])
+                    : self::checkinOne($db, $id, $userId, 'Combined with ' . $main['asset_tag']);
+        }
+        logAudit('asset.combined', $top, 'asset', 'items=' . implode(',', array_column($rows, 'asset_tag')));
+        return array_column($rows, 'asset_tag');
+    }
+
+    /** Take an item out of its group. Its assignment stays as it is. Returns false when it was not combined. */
+    public static function uncombine(PDO $db, int $itemId, ?int $userId): bool
+    {
+        $s = $db->prepare('SELECT a.asset_tag, t.id AS top_id, t.asset_tag AS top_tag FROM assets a JOIN assets t ON t.id = a.combined_with_id WHERE a.id = ?');
+        $s->execute([$itemId]);
+        $r = $s->fetch(PDO::FETCH_ASSOC);
+        if (!$r) {
+            return false;
+        }
+        $db->prepare('UPDATE assets SET combined_with_id = NULL WHERE id = ?')->execute([$itemId]);
+        self::logHistory($db, $itemId, 'uncombined', ['with' => ['id' => (int) $r['top_id'], 'tag' => $r['top_tag']]], $userId);
+        self::logHistory($db, (int) $r['top_id'], 'uncombined', ['item' => ['id' => $itemId, 'tag' => $r['asset_tag']]], $userId);
+        logAudit('asset.uncombined', (int) $r['top_id'], 'asset', 'item=' . $r['asset_tag']);
+        return true;
     }
 
     /**
@@ -397,6 +437,13 @@ class Assets
         // One record was checked out to the other: it would now be checked out to itself.
         $db->prepare("UPDATE assets SET assigned_type = NULL, assigned_id = NULL WHERE id = ? AND assigned_type = 'asset' AND assigned_id IN (?, ?)")->execute([$keepId, $keepId, $dropId]);
         $db->prepare('UPDATE assets SET merged_into_id = ? WHERE merged_into_id = ?')->execute([$keepId, $dropId]);
+        // Items combined with the duplicate join the kept record's group (kept flat).
+        if ((int) $keep['combined_with_id'] === $dropId) {
+            $db->prepare('UPDATE assets SET combined_with_id = NULL WHERE id = ?')->execute([$keepId]);
+            $keep['combined_with_id'] = null;
+        }
+        $keepTop = $keep['combined_with_id'] !== null ? (int) $keep['combined_with_id'] : $keepId;
+        $db->prepare('UPDATE assets SET combined_with_id = ? WHERE combined_with_id = ? AND id <> ?')->execute([$keepTop, $dropId, $keepTop]);
         $db->prepare('UPDATE assets SET asset_tag = ?, deleted_at = NOW(), assigned_type = NULL, assigned_id = NULL, merged_into_id = ? WHERE id = ?')
            ->execute([isset($changes['asset_tag']) ? $keep['asset_tag'] : $drop['asset_tag'], $keepId, $dropId]);
 
@@ -409,10 +456,25 @@ class Assets
      * Check an asset out to a user, location or another asset. $key is the
      * user/location id, or the asset tag for type "asset". The asset's location
      * follows the target (a user's home location, the location itself, the
-     * parent asset's location) when known. Returns the target's display name,
-     * or null when the target does not exist — nothing is written then.
+     * parent asset's location) when known. Everything combined with the asset
+     * goes along. Returns the target's display name, or null when the target
+     * does not exist — nothing is written then.
      */
     public static function checkout(PDO $db, int $assetId, string $type, string|int $key, ?int $userId, string $note = ''): ?string
+    {
+        $group  = self::group($db, $assetId);
+        $target = self::target($db, $type, $key, $group);
+        if ($target === null) {
+            return null;
+        }
+        foreach ($group as $id) {
+            self::assign($db, $id, $type, $target, $userId, $note);
+        }
+        return (string) $target['name'];
+    }
+
+    /** The user / location / asset (by tag, never one of $exclude) to check out to, or null. */
+    private static function target(PDO $db, string $type, string|int $key, array $exclude): ?array
     {
         if ($type === 'user') {
             $s = $db->prepare('SELECT id, CONCAT(first_name, " ", last_name) AS name, location_id FROM users WHERE id = ?');
@@ -421,29 +483,40 @@ class Assets
             $s = $db->prepare('SELECT id, name, id AS location_id FROM locations WHERE id = ?');
             $s->execute([(int) $key]);
         } elseif ($type === 'asset') {
-            $s = $db->prepare('SELECT id, asset_tag AS name, location_id FROM assets WHERE asset_tag = ? AND id <> ? AND deleted_at IS NULL');
-            $s->execute([trim((string) $key), $assetId]);
+            $s = $db->prepare('SELECT id, asset_tag AS name, location_id FROM assets WHERE asset_tag = ? AND deleted_at IS NULL AND id NOT IN (' . implode(',', array_map('intval', $exclude ?: [0])) . ')');
+            $s->execute([trim((string) $key)]);
         } else {
             return null;
         }
-        $target = $s->fetch();
-        if (!$target) {
-            return null;
-        }
+        return $s->fetch(PDO::FETCH_ASSOC) ?: null;
+    }
+
+    private static function assign(PDO $db, int $assetId, string $type, array $target, ?int $userId, string $note): void
+    {
         $location = $target['location_id'] !== null ? (int) $target['location_id'] : null;
         $db->prepare('UPDATE assets SET assigned_type = ?, assigned_id = ?, import_assignee = NULL, location_id = COALESCE(?, location_id), last_checkout_at = NOW() WHERE id = ? AND deleted_at IS NULL')
            ->execute([$type, (int) $target['id'], $location, $assetId]);
         self::logHistory($db, $assetId, 'checkout', array_filter(['target' => ['type' => $type, 'id' => (int) $target['id'], 'name' => $target['name']], 'note' => $note ?: null]), $userId);
         logAudit('asset.checked_out', $assetId, 'asset', $type . '=' . $target['name']);
-        return (string) $target['name'];
     }
 
     /**
      * Check an asset in: clears the assignee (including an unmatched Snipe-IT
-     * one) and returns it to its default location. Returns who it came back
-     * from, or null when it was not checked out — nothing is written then.
+     * one) and returns it to its default location. Everything combined with
+     * it comes back too. Returns who it came back from, or null when it was
+     * not checked out.
      */
     public static function checkin(PDO $db, int $assetId, ?int $userId, string $note = ''): ?string
+    {
+        $from = null;
+        foreach (self::group($db, $assetId) as $id) {
+            $f = self::checkinOne($db, $id, $userId, $note);
+            $from = $id === $assetId ? $f : $from;
+        }
+        return $from;
+    }
+
+    private static function checkinOne(PDO $db, int $assetId, ?int $userId, string $note): ?string
     {
         $s = $db->prepare('SELECT a.assigned_type, a.assigned_id, a.import_assignee,
                                   CONCAT(u.first_name, " ", u.last_name) AS assigned_user_name, al.name AS assigned_location_name, pa.asset_tag AS assigned_asset_tag
@@ -531,6 +604,8 @@ class Assets
             'ticket_linked'   => 'bi-link-45deg',
             'ticket_unlinked' => 'bi-x-circle',
             'merged'          => 'bi-union',
+            'combined'        => 'bi-collection',
+            'uncombined'      => 'bi-collection',
             default           => 'bi-dot',
         };
     }
@@ -559,8 +634,18 @@ class Assets
             'ticket_linked'   => 'Linked to ticket ' . ($ticket ?? ''),
             'ticket_unlinked' => 'Unlinked from ticket ' . ($ticket ?? ''),
             'merged'          => 'Merged in duplicate <span class="font-monospace">' . e((string) ($d['from']['tag'] ?? '')) . '</span> — its tickets, history and files are now here',
+            'combined', 'uncombined' => (isset($d['item'])
+                ? ($action === 'combined' ? 'Combined with ' : 'No longer combined with ') . self::tagLink($d['item'])
+                : ($action === 'combined' ? 'Combined with ' : 'Taken out of ') . self::tagLink($d['with'] ?? [])),
             default          => e(ucfirst(str_replace('_', ' ', $action))),
         };
+    }
+
+    /** Escaped monospace tag linked to the asset, from a history ['id' => …, 'tag' => …] pair. */
+    private static function tagLink(array $a): string
+    {
+        $tag = '<span class="font-monospace">' . e((string) ($a['tag'] ?? '')) . '</span>';
+        return isset($a['id']) ? '<a href="/inventory/' . (int) $a['id'] . '" class="text-decoration-none">' . $tag . '</a>' : $tag;
     }
 
     /** "00123 — Dell Latitude 5540 (HC04)" for timeline text. */

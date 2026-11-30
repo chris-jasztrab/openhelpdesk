@@ -117,27 +117,47 @@ class AssetsTest extends TestCase
         $this->assertSame('2030-01-15', $this->db->query("SELECT next_audit_date FROM assets WHERE id = {$id}")->fetchColumn());
     }
 
-    public function test_group_finds_every_combined_item_from_any_member_and_survives_loops(): void
+    public function test_combined_assets_share_one_assignment_and_one_flat_group(): void
     {
-        $pc  = $this->asset('AT-PC');
-        $mon = $this->asset('AT-MON');
-        $kb  = $this->asset('AT-KB');
-        $dock = $this->asset('AT-DOCK');
-        $gone = $this->asset('AT-GONE');
-        $solo = $this->asset('AT-SOLO');
-        foreach (['AT-MON' => 'AT-PC', 'AT-KB' => 'AT-PC', 'AT-DOCK' => 'AT-MON', 'AT-GONE' => 'AT-PC'] as $child => $parent) {
-            Assets::checkout($this->db, $this->n('SELECT id FROM assets WHERE asset_tag = ?', [$child]), 'asset', $parent, $this->userId);
-        }
-        $this->db->prepare('UPDATE assets SET deleted_at = NOW() WHERE id = ?')->execute([$gone]);
+        [$pc, $mon, $kb, $dock, $solo] = array_map([$this, 'asset'], ['AT-PC', 'AT-MON', 'AT-KB', 'AT-DOCK', 'AT-SOLO']);
+        $this->db->exec("INSERT INTO locations (name) VALUES ('AT Desk')");
+        $desk = (int) $this->db->lastInsertId();
+        $who  = fn (int $id): array => array_values($this->db->query("SELECT assigned_type, assigned_id, combined_with_id FROM assets WHERE id = {$id}")->fetch(PDO::FETCH_NUM));
 
-        $want = [$pc, $kb, $mon, $dock]; // top first, then by tag, level by level
+        Assets::checkout($this->db, $pc, 'user', $this->userId, $this->userId);
+        Assets::checkout($this->db, $mon, 'location', $desk, $this->userId);
+        $this->assertSame(['AT-MON'], Assets::combine($this->db, $mon, $pc, $this->userId));
+        $this->assertEquals(['user', $this->userId, $pc], $who($mon), 'the item takes the main asset\'s assignment');
+
+        Assets::combine($this->db, $kb, $mon, $this->userId); // added from an item's page: joins the main asset
+        Assets::combine($this->db, $dock, $solo, $this->userId);
+        $this->assertEqualsCanonicalizing(['AT-SOLO', 'AT-DOCK'], Assets::combine($this->db, $solo, $pc, $this->userId), 'a group joining brings its items along');
+        $want = [$pc, $dock, $kb, $mon, $solo]; // main first, then items by tag
+        $this->assertSame($want, Assets::group($this->db, $kb));
         $this->assertSame($want, Assets::group($this->db, $pc));
-        $this->assertSame($want, Assets::group($this->db, $dock), 'scanning a nested item finds the whole group');
-        $this->assertSame([$solo], Assets::group($this->db, $solo));
+        $this->assertEquals(['user', $this->userId, $pc], $who($dock), 'flat: the dock now points at the main asset');
 
-        // A → B → A must not spin forever.
-        $this->db->prepare("UPDATE assets SET assigned_type = 'asset', assigned_id = ? WHERE id = ?")->execute([$mon, $pc]);
-        $this->assertEqualsCanonicalizing($want, Assets::group($this->db, $kb));
+        foreach ([[$pc, $kb], [$pc, $pc]] as [$item, $with]) {
+            try {
+                Assets::combine($this->db, $item, $with, $this->userId);
+                $this->fail('combining within the same group must be refused');
+            } catch (\InvalidArgumentException) {
+            }
+        }
+        $this->assertNull(Assets::checkout($this->db, $pc, 'asset', 'AT-KB', $this->userId), 'cannot check out to its own item');
+
+        $this->assertNotNull(Assets::checkin($this->db, $kb, $this->userId));
+        $this->assertSame(0, $this->n('SELECT COUNT(*) FROM assets WHERE id IN (?, ?, ?, ?, ?) AND assigned_type IS NOT NULL', $want), 'checking in one item checks in the group');
+        Assets::checkout($this->db, $mon, 'location', $desk, $this->userId);
+        $this->assertSame(5, $this->n("SELECT COUNT(*) FROM assets WHERE id IN (?, ?, ?, ?, ?) AND assigned_type = 'location' AND assigned_id = {$desk}", $want));
+
+        $this->assertTrue(Assets::uncombine($this->db, $mon, $this->userId));
+        $this->assertFalse(Assets::uncombine($this->db, $mon, $this->userId));
+        $this->assertEquals(['location', $desk, null], $who($mon), 'taking it out keeps its assignment');
+        $this->db->prepare('UPDATE assets SET deleted_at = NOW() WHERE id = ?')->execute([$dock]);
+        $this->assertSame([$pc, $kb, $solo], Assets::group($this->db, $pc));
+        $this->assertSame([$mon], Assets::group($this->db, $mon));
+        $this->assertStringContainsString('Combined with', Assets::historyText('combined', ['item' => ['id' => $kb, 'tag' => 'AT-KB']]));
 
         $d = Assets::audit($this->db, $kb, null, null, $this->userId, 'AT-PC');
         $this->assertSame('AT-PC', $d['via']);

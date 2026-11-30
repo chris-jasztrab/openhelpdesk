@@ -980,7 +980,7 @@ $router->post('/inventory/{id}/checkout', function (array $p) {
         flash('error', 'Choose who or where to check this asset out to.');
         redirect($back === "/inventory/{$id}" ? "/inventory/{$id}?tab=details" : $back);
     }
-    flash('success', 'Checked out to ' . $name . '.');
+    flash('success', 'Checked out to ' . $name . '.' . assetGroupNote($db, $id));
     redirect($back);
 });
 
@@ -998,11 +998,18 @@ $router->post('/inventory/{id}/checkin', function (array $p) {
         flash('error', 'That asset is not checked out.');
         redirect($back);
     }
-    flash('success', 'Checked in from ' . $from . '.');
+    flash('success', 'Checked in from ' . $from . '.' . assetGroupNote($db, $id));
     redirect($back);
 });
 
-/** Combine: check a scanned item (monitor, dock…) out to this asset so audits and moves treat them as one. */
+/** " Its 2 combined items went too." — or "" for an asset that is not combined. */
+function assetGroupNote(PDO $db, int $id): string
+{
+    $n = count(Assets::group($db, $id)) - 1;
+    return $n > 0 ? " Its {$n} combined item" . ($n === 1 ? '' : 's') . ' went too.' : '';
+}
+
+/** Combine a scanned item (monitor, dock…) with this asset: audits and check-outs then cover the whole group. */
 $router->post('/inventory/{id}/combine', function (array $p) {
     Auth::requirePermission('assets.manage');
     $db   = Database::connect();
@@ -1012,30 +1019,37 @@ $router->post('/inventory/{id}/combine', function (array $p) {
         flash('error', 'Invalid request.');
         redirect($back);
     }
-    $code  = trim((string) ($_POST['code'] ?? ''));
-    $item  = Assets::resolveScan($db, $code);
-    $group = Assets::group($db, $id);
+    $code = trim((string) ($_POST['code'] ?? ''));
+    $item = Assets::resolveScan($db, $code);
     if ($item === null) {
         flash('error', 'No asset matches "' . $code . '".');
         redirect($back);
     }
-    if (in_array($item, $group, true)) {
-        flash('error', $item === $id ? 'An asset cannot be combined with itself.' : 'That item is already part of this asset.');
+    $db->beginTransaction();
+    try {
+        $tags = Assets::combine($db, $item, $id, Auth::id());
+        $db->commit();
+    } catch (InvalidArgumentException $e) {
+        $db->rollBack();
+        flash('error', $e->getMessage());
         redirect($back);
     }
-    $s = $db->prepare('SELECT asset_tag FROM assets WHERE id = ? AND deleted_at IS NULL');
-    $s->execute([$id]);
-    $parentTag = $s->fetchColumn();
-    if ($parentTag === false) {
-        flash('error', 'This asset has been deleted.');
-        redirect("/inventory/{$id}");
+    flash('success', implode(', ', $tags) . (count($tags) === 1 ? ' is' : ' are') . ' now combined with this asset and checked out the same way. Scanning any item in an audit audits them all.');
+    redirect($back);
+});
+
+$router->post('/inventory/{id}/uncombine', function (array $p) {
+    Auth::requirePermission('assets.manage');
+    $db   = Database::connect();
+    $id   = (int) $p['id'];
+    $back = assetReturnUrl($id);
+    if (!verifyCsrf($_POST['_token'] ?? '')) {
+        flash('error', 'Invalid request.');
+        redirect($back);
     }
-    $db->beginTransaction();
-    $from = Assets::checkin($db, $item, Auth::id(), 'Combined with ' . $parentTag); // null when it was not checked out
-    Assets::checkout($db, $item, 'asset', (string) $parentTag, Auth::id(), 'Combined');
-    $db->commit();
-    $s->execute([$item]);
-    flash('success', $s->fetchColumn() . ' is now combined with this asset' . ($from !== null ? ' (checked in from ' . $from . ' first)' : '') . '. Scanning either one in an audit audits both.');
+    Assets::uncombine($db, $id, Auth::id())
+        ? flash('success', 'Taken out of the combined asset. Its check-out is unchanged.')
+        : flash('error', 'That item is not combined with anything.');
     redirect($back);
 });
 
@@ -1071,7 +1085,8 @@ $router->post('/inventory/{id}/delete', function (array $p) {
         flash('error', 'Invalid request.');
         redirect("/inventory/{$id}");
     }
-    $db->prepare('UPDATE assets SET deleted_at = NOW(), assigned_type = NULL, assigned_id = NULL WHERE id = ? AND deleted_at IS NULL')->execute([$id]);
+    $db->prepare('UPDATE assets SET deleted_at = NOW(), assigned_type = NULL, assigned_id = NULL, combined_with_id = NULL WHERE id = ? AND deleted_at IS NULL')->execute([$id]);
+    $db->prepare('UPDATE assets SET combined_with_id = NULL WHERE combined_with_id = ?')->execute([$id]); // its items stand alone
     Assets::logHistory($db, $id, 'delete', [], Auth::id());
     logAudit('asset.deleted', $id, 'asset', null);
     flash('success', 'Asset deleted. It stays in the list under "Show deleted" and can be restored.');
@@ -1496,7 +1511,19 @@ $router->get('/inventory/{id}', function (array $p) {
     $stmt->execute([$id]);
     $children = $stmt->fetchAll();
 
+    // The rest of this asset's combined group, main asset first.
+    $group    = Assets::group($db, $id);
+    $combined = [];
+    if (count($group) > 1) {
+        $stmt = $db->prepare('SELECT a.id, a.asset_tag, a.name, m.name AS model_name FROM assets a JOIN asset_models m ON m.id = a.model_id WHERE a.id = ?');
+        foreach (array_diff($group, [$id]) as $gid) {
+            $stmt->execute([$gid]);
+            $combined[] = $stmt->fetch() + ['is_main' => $gid === $group[0]];
+        }
+    }
+
     render('inventory/view', [
+        'combined'      => $combined,
         'asset'         => $asset,
         'tickets'       => $tickets,
         'hiddenTickets' => $hiddenTickets,
