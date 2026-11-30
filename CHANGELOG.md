@@ -11,6 +11,11 @@ To release a new version: update `config/version.php`, add a dated entry below u
 
 ---
 
+## 2.248.0 — 2026-11-30
+
+### Added
+- **Combine assets into one tracked asset.** An asset's **Combine items** button (or its Details tab) lists the items combined with it and takes a scanned or typed tag or serial to add another — a monitor, dock or keyboard joins its computer. An item checked out elsewhere is checked in first. Each item has a remove button that checks it back in. In **Audit mode**, scanning the computer or any of its items audits the whole group: every item appears in the scan list, the message says "+ N combined items", and each item's history reads "Audited at … — scanned with TAG". Built on the existing "check out to another asset" link, so Snipe-IT assets already checked out to another asset count as combined. No migration.
+
 ## 2.247.0 &mdash; 2026-11-30
 
 ### Added

@@ -117,6 +117,33 @@ class AssetsTest extends TestCase
         $this->assertSame('2030-01-15', $this->db->query("SELECT next_audit_date FROM assets WHERE id = {$id}")->fetchColumn());
     }
 
+    public function test_group_finds_every_combined_item_from_any_member_and_survives_loops(): void
+    {
+        $pc  = $this->asset('AT-PC');
+        $mon = $this->asset('AT-MON');
+        $kb  = $this->asset('AT-KB');
+        $dock = $this->asset('AT-DOCK');
+        $gone = $this->asset('AT-GONE');
+        $solo = $this->asset('AT-SOLO');
+        foreach (['AT-MON' => 'AT-PC', 'AT-KB' => 'AT-PC', 'AT-DOCK' => 'AT-MON', 'AT-GONE' => 'AT-PC'] as $child => $parent) {
+            Assets::checkout($this->db, $this->n('SELECT id FROM assets WHERE asset_tag = ?', [$child]), 'asset', $parent, $this->userId);
+        }
+        $this->db->prepare('UPDATE assets SET deleted_at = NOW() WHERE id = ?')->execute([$gone]);
+
+        $want = [$pc, $kb, $mon, $dock]; // top first, then by tag, level by level
+        $this->assertSame($want, Assets::group($this->db, $pc));
+        $this->assertSame($want, Assets::group($this->db, $dock), 'scanning a nested item finds the whole group');
+        $this->assertSame([$solo], Assets::group($this->db, $solo));
+
+        // A → B → A must not spin forever.
+        $this->db->prepare("UPDATE assets SET assigned_type = 'asset', assigned_id = ? WHERE id = ?")->execute([$mon, $pc]);
+        $this->assertEqualsCanonicalizing($want, Assets::group($this->db, $kb));
+
+        $d = Assets::audit($this->db, $kb, null, null, $this->userId, 'AT-PC');
+        $this->assertSame('AT-PC', $d['via']);
+        $this->assertStringContainsString('scanned with', Assets::historyText('audit', $d));
+    }
+
     public function test_checkout_follows_target_location_and_checkin_returns_to_default(): void
     {
         $id = $this->asset('AT-CO1');

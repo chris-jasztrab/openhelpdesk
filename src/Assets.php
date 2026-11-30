@@ -118,7 +118,7 @@ class Assets
      * asset's own location is never changed; a mismatch is only recorded.
      * Returns the history details that were written.
      */
-    public static function audit(PDO $db, int $assetId, ?int $atLocationId, ?string $nextDate, ?int $userId): array
+    public static function audit(PDO $db, int $assetId, ?int $atLocationId, ?string $nextDate, ?int $userId, ?string $via = null): array
     {
         $s = $db->prepare('SELECT a.location_id, l.name AS location_name, al.name AS at_name
                            FROM assets a LEFT JOIN locations l ON l.id = a.location_id LEFT JOIN locations al ON al.id = ?
@@ -136,9 +136,43 @@ class Assets
             'expected' => $a['location_id'] !== null ? ['id' => (int) $a['location_id'], 'name' => $a['location_name']] : null,
             'mismatch' => $atLocationId !== null && $a['location_id'] !== null && (int) $a['location_id'] !== $atLocationId,
             'next'     => $nextDate,
+            'via'      => $via,
         ], static fn ($v) => $v !== null && $v !== false);
         self::logHistory($db, $assetId, 'audit', $details, $userId);
         return $details;
+    }
+
+    /**
+     * Every live asset combined with this one: assets checked out to another
+     * asset travel with it (a monitor checked out to its computer). Walks up
+     * to the top asset, then collects everything checked out beneath it.
+     * Returns ids, top asset first; includes $assetId when it is live.
+     */
+    public static function group(PDO $db, int $assetId): array
+    {
+        $up = $db->prepare("SELECT assigned_id FROM assets WHERE id = ? AND assigned_type = 'asset' AND deleted_at IS NULL");
+        $root = $assetId;
+        $seen = [$root => true];
+        while (true) {
+            $up->execute([$root]);
+            $p = $up->fetchColumn();
+            if ($p === false || isset($seen[(int) $p])) {
+                break; // top reached, or a loop (A → B → A)
+            }
+            $root = (int) $p;
+            $seen[$root] = true;
+        }
+        $down = $db->prepare("SELECT id FROM assets WHERE assigned_type = 'asset' AND assigned_id = ? AND deleted_at IS NULL ORDER BY asset_tag");
+        $ids  = [$root];
+        for ($i = 0; $i < count($ids); $i++) {
+            $down->execute([$ids[$i]]);
+            foreach ($down->fetchAll(PDO::FETCH_COLUMN) as $c) {
+                if (!in_array((int) $c, $ids, true)) {
+                    $ids[] = (int) $c;
+                }
+            }
+        }
+        return $ids;
     }
 
     /**
@@ -518,6 +552,7 @@ class Assets
             'delete'          => 'Deleted',
             'restore'         => 'Restored',
             'audit'           => 'Audited' . (isset($d['at']['name']) ? ' at ' . e((string) $d['at']['name']) : '')
+                . (isset($d['via']) ? ' — scanned with <span class="font-monospace">' . e((string) $d['via']) . '</span>' : '')
                 . (!empty($d['mismatch']) && isset($d['expected']['name']) ? ' <span class="badge bg-warning text-dark">expected ' . e((string) $d['expected']['name']) . '</span>' : ''),
             'file_uploaded'   => 'Uploaded ' . e((string) ($d['filename'] ?? 'a file')),
             'file_deleted'    => 'Removed file ' . e((string) ($d['filename'] ?? '')),

@@ -372,25 +372,33 @@ $router->post('/inventory/audit/scan', function () {
         echo json_encode(['found' => false, 'code' => $code]);
         exit;
     }
+    // Scanning any item of a combined asset (a monitor checked out to its
+    // computer) audits the whole group; the others are returned under "also".
     $stmt = $db->prepare(assetSelect() . ' WHERE a.id = ?');
-    $stmt->execute([$id]);
-    $a    = $stmt->fetch();
-    $prev = $a['last_audit_at'];
-    $d    = Assets::audit($db, $id, $at, $next ?: null, Auth::id());
-    echo json_encode([
-        'found'      => true,
-        'code'       => $code,
-        'id'         => $id,
-        'tag'        => $a['asset_tag'],
-        'name'       => $a['name'],
-        'model'      => $a['model_name'],
-        'location'   => $a['location_name'],
-        'mismatch'   => !empty($d['mismatch']),
-        'assigned'   => $a['assigned_type'] === 'user' ? $a['assigned_user_name'] : ($a['assigned_type'] === null ? ($a['import_assignee'] ?? '') : Assets::assigneeLabel($a)),
-        'status'     => Assets::statusLabel($a),
-        'prev_audit' => $prev ? date('M j, Y', strtotime($prev)) : null,
-        'next_audit' => $d['next'] ?? null,
-    ]);
+    $rows = [];
+    $tag  = null;
+    foreach (array_merge([$id], array_diff(Assets::group($db, $id), [$id])) as $aid) {
+        $stmt->execute([$aid]);
+        $a    = $stmt->fetch();
+        $tag ??= $a['asset_tag'];
+        $prev = $a['last_audit_at'];
+        $d    = Assets::audit($db, $aid, $at, $next ?: null, Auth::id(), $aid === $id ? null : $tag);
+        $rows[] = [
+            'found'      => true,
+            'code'       => $code,
+            'id'         => $aid,
+            'tag'        => $a['asset_tag'],
+            'name'       => $a['name'],
+            'model'      => $a['model_name'],
+            'location'   => $a['location_name'],
+            'mismatch'   => !empty($d['mismatch']),
+            'assigned'   => Assets::assigneeLabel($a),
+            'status'     => Assets::statusLabel($a),
+            'prev_audit' => $prev ? date('M j, Y', strtotime($prev)) : null,
+            'next_audit' => $d['next'] ?? null,
+        ];
+    }
+    echo json_encode($rows[0] + ['also' => array_slice($rows, 1)]);
     exit;
 });
 
@@ -991,6 +999,43 @@ $router->post('/inventory/{id}/checkin', function (array $p) {
         redirect($back);
     }
     flash('success', 'Checked in from ' . $from . '.');
+    redirect($back);
+});
+
+/** Combine: check a scanned item (monitor, dock…) out to this asset so audits and moves treat them as one. */
+$router->post('/inventory/{id}/combine', function (array $p) {
+    Auth::requirePermission('assets.manage');
+    $db   = Database::connect();
+    $id   = (int) $p['id'];
+    $back = "/inventory/{$id}?tab=details#combined";
+    if (!verifyCsrf($_POST['_token'] ?? '')) {
+        flash('error', 'Invalid request.');
+        redirect($back);
+    }
+    $code  = trim((string) ($_POST['code'] ?? ''));
+    $item  = Assets::resolveScan($db, $code);
+    $group = Assets::group($db, $id);
+    if ($item === null) {
+        flash('error', 'No asset matches "' . $code . '".');
+        redirect($back);
+    }
+    if (in_array($item, $group, true)) {
+        flash('error', $item === $id ? 'An asset cannot be combined with itself.' : 'That item is already part of this asset.');
+        redirect($back);
+    }
+    $s = $db->prepare('SELECT asset_tag FROM assets WHERE id = ? AND deleted_at IS NULL');
+    $s->execute([$id]);
+    $parentTag = $s->fetchColumn();
+    if ($parentTag === false) {
+        flash('error', 'This asset has been deleted.');
+        redirect("/inventory/{$id}");
+    }
+    $db->beginTransaction();
+    $from = Assets::checkin($db, $item, Auth::id(), 'Combined with ' . $parentTag); // null when it was not checked out
+    Assets::checkout($db, $item, 'asset', (string) $parentTag, Auth::id(), 'Combined');
+    $db->commit();
+    $s->execute([$item]);
+    flash('success', $s->fetchColumn() . ' is now combined with this asset' . ($from !== null ? ' (checked in from ' . $from . ' first)' : '') . '. Scanning either one in an audit audits both.');
     redirect($back);
 });
 

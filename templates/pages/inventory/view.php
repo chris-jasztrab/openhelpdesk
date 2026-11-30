@@ -62,6 +62,7 @@ $money = static fn($v): string => $v !== null && $v !== '' ? '$' . number_format
     <a href="/inventory/<?= (int) $asset['id'] ?>/edit" class="btn btn-sm btn-outline-secondary"><i class="bi bi-pencil me-1"></i>Edit</a>
     <a href="/inventory/labels?ids=<?= (int) $asset['id'] ?>" class="btn btn-sm btn-outline-secondary" title="Print a QR code label for this asset"><i class="bi bi-qr-code me-1"></i>Print label</a>
     <a href="/inventory/merge?ids=<?= (int) $asset['id'] ?>" class="btn btn-sm btn-outline-secondary" title="This device was entered twice — combine the two records"><i class="bi bi-union me-1"></i>Merge duplicate</a>
+    <a href="/inventory/<?= (int) $asset['id'] ?>?tab=details#combined" class="btn btn-sm btn-outline-secondary" title="Combine items such as a monitor with this computer — scanning one audits all"><i class="bi bi-collection me-1"></i>Combine items<?= $children ? ' <span class="badge bg-secondary">' . count($children) . '</span>' : '' ?></a>
     <?php if ($checkedOut): ?>
     <form method="POST" action="/inventory/<?= (int) $asset['id'] ?>/checkin" class="d-inline" onsubmit="return confirm('Check this asset in?');">
         <?= csrfField() ?>
@@ -253,16 +254,37 @@ $money = static fn($v): string => $v !== null && $v !== '' ? '$' . number_format
         </div>
     </div>
     <?php endif; ?>
-    <?php if ($children): ?>
-    <div class="col-12">
+    <?php $canCombine = Assets::canManage() && !$asset['deleted_at']; if ($children || $canCombine): ?>
+    <div class="col-12" id="combined">
         <div class="card border-0 shadow-sm">
             <div class="card-body p-4">
-                <h6 class="fw-bold mb-2">Assets checked out to this one</h6>
-                <ul class="list-unstyled mb-0 small">
+                <h6 class="fw-bold mb-1">Combined items</h6>
+                <p class="text-muted small mb-2">Items checked out to this asset travel with it — scanning this asset or any of these in audit mode audits them all.</p>
+                <?php if ($asset['assigned_type'] === 'asset'): ?>
+                <p class="small mb-2"><i class="bi bi-collection me-1"></i>This item is combined with <?= Assets::assigneeHtml($asset) ?>.</p>
+                <?php elseif (!$children): ?><p class="text-muted small mb-2 fst-italic">Nothing combined yet.</p><?php endif; ?>
+                <ul class="list-unstyled mb-2 small">
                     <?php foreach ($children as $c): ?>
-                    <li><a href="/inventory/<?= (int) $c['id'] ?>" class="text-decoration-none font-monospace"><?= e($c['asset_tag']) ?></a> — <?= e($c['model_name']) ?><?= $c['name'] ? ' (' . e($c['name']) . ')' : '' ?></li>
+                    <li class="d-flex align-items-center gap-2 py-1">
+                        <span class="min-w-0"><a href="/inventory/<?= (int) $c['id'] ?>" class="text-decoration-none font-monospace"><?= e($c['asset_tag']) ?></a> — <?= e($c['model_name']) ?><?= $c['name'] ? ' (' . e($c['name']) . ')' : '' ?></span>
+                        <?php if ($canCombine): ?>
+                        <form method="POST" action="/inventory/<?= (int) $c['id'] ?>/checkin" class="ms-auto" onsubmit="return confirm('Take <?= e($c['asset_tag']) ?> out of this asset? It is checked in.');">
+                            <?= csrfField() ?>
+                            <input type="hidden" name="return" value="/inventory/<?= (int) $asset['id'] ?>?tab=details#combined">
+                            <input type="hidden" name="note" value="Removed from <?= e($asset['asset_tag']) ?>">
+                            <button type="submit" class="btn btn-sm btn-link text-danger p-0" title="Take out of this asset"><i class="bi bi-x-circle"></i></button>
+                        </form>
+                        <?php endif; ?>
+                    </li>
                     <?php endforeach; ?>
                 </ul>
+                <?php if ($canCombine): ?>
+                <form method="POST" action="/inventory/<?= (int) $asset['id'] ?>/combine" class="d-flex gap-2" style="max-width:420px;">
+                    <?= csrfField() ?>
+                    <input type="text" class="form-control form-control-sm font-monospace" name="code" required autocomplete="off" placeholder="Scan or type a tag or serial" aria-label="Tag or serial of the item to combine">
+                    <button type="submit" class="btn btn-sm btn-outline-secondary text-nowrap"><i class="bi bi-plus-lg me-1"></i>Add item</button>
+                </form>
+                <?php endif; ?>
             </div>
         </div>
     </div>

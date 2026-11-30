@@ -40,7 +40,7 @@ $breadcrumbs  = [
             <span class="input-group-text"><i class="bi bi-upc-scan"></i></span>
             <input type="text" class="form-control font-monospace" id="scanInput" autocomplete="off" autocapitalize="off" spellcheck="false" autofocus placeholder="Scanner input goes here">
         </div>
-        <div id="scanMsg" class="small mt-2 text-muted">Scanning stamps the asset's last audit; its <?= label('location.singular', 'location') ?> is never changed, a mismatch is only flagged.</div>
+        <div id="scanMsg" class="small mt-2 text-muted">Scanning stamps the asset's last audit; its <?= label('location.singular', 'location') ?> is never changed, a mismatch is only flagged. Scanning any item of a combined asset audits all of its items.</div>
     </div>
 </div>
 
@@ -137,11 +137,17 @@ $breadcrumbs  = [
             .then(function (r) { return r.json(); })
             .then(function (j) {
                 if (j.error) { msg.className = 'small mt-2 text-danger'; msg.textContent = j.error; beep(false); return; }
-                j.time = new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
-                rows = rows.filter(function (r) { return !(j.found && r.found && r.id === j.id); });
-                rows.unshift(j); save(); render();
-                msg.className = 'small mt-2 ' + (j.found ? (j.mismatch ? 'text-warning' : 'text-success') : 'text-danger');
-                msg.textContent = j.found ? ('✓ ' + j.tag + (j.name ? ' — ' + j.name : '') + (j.mismatch ? ' (recorded at ' + (j.location || '?') + ')' : '')) : 'No asset matches "' + code + '"';
+                var time = new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+                var all = [j].concat(j.also || []);
+                all.slice().reverse().forEach(function (a) {
+                    a.time = time; delete a.also;
+                    rows = rows.filter(function (r) { return !(a.found && r.found && r.id === a.id); });
+                    rows.unshift(a);
+                });
+                save(); render();
+                var more = all.length - 1;
+                msg.className = 'small mt-2 ' + (j.found ? (all.some(function (a) { return a.mismatch; }) ? 'text-warning' : 'text-success') : 'text-danger');
+                msg.textContent = j.found ? ('✓ ' + j.tag + (j.name ? ' — ' + j.name : '') + (more ? ' + ' + more + ' combined item' + (more === 1 ? '' : 's') : '') + (j.mismatch ? ' (recorded at ' + (j.location || '?') + ')' : '')) : 'No asset matches "' + code + '"';
                 beep(j.found);
             })
             .catch(function () { msg.className = 'small mt-2 text-danger'; msg.textContent = 'Network error — scan again.'; beep(false); })
