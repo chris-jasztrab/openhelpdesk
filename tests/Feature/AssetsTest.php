@@ -200,6 +200,40 @@ class AssetsTest extends TestCase
         $this->assertSame(2, $this->n('SELECT COUNT(*) FROM ticket_asset_map WHERE ticket_id = ?', [$source]), 'source keeps its links');
     }
 
+    public function test_merging_duplicate_assets_keeps_picked_fields_moves_everything_and_old_labels_resolve(): void
+    {
+        $keep  = $this->asset('AT-DUP1');
+        $drop  = $this->asset('AT-DUP2');
+        $child = $this->asset('AT-DUP3');
+        $this->db->prepare("UPDATE assets SET serial = 'SER-K', notes = 'keep note', assigned_type = 'asset', assigned_id = ? WHERE id = ?")->execute([$drop, $keep]);
+        $this->db->prepare("UPDATE assets SET serial = 'SER-D', notes = 'drop note', snipeit_id = 4000000001 WHERE id = ?")->execute([$drop]);
+        $this->db->prepare("UPDATE assets SET assigned_type = 'asset', assigned_id = ? WHERE id = ?")->execute([$drop, $child]);
+        [$shared, $dropOnly] = [$this->ticket(), $this->ticket()];
+        Assets::link($this->db, $shared, $keep, $this->userId);
+        Assets::link($this->db, $shared, $drop, $this->userId);
+        Assets::link($this->db, $dropOnly, $drop, $this->userId);
+        $this->db->prepare("INSERT INTO asset_files (asset_id, original_name, stored_name, mime_type, file_size) VALUES (?, 'r.pdf', 'r.pdf', 'application/pdf', 1)")->execute([$drop]);
+
+        Assets::merge($this->db, $keep, $drop, ['asset_tag' => $drop, 'serial' => $drop, 'notes' => 'both'], $this->userId);
+
+        $k = $this->db->query("SELECT * FROM assets WHERE id = {$keep}")->fetch(PDO::FETCH_ASSOC);
+        $d = $this->db->query("SELECT * FROM assets WHERE id = {$drop}")->fetch(PDO::FETCH_ASSOC);
+        $this->assertSame(['AT-DUP2', 'SER-D', "keep note\n\ndrop note", 4000000001], [$k['asset_tag'], $k['serial'], $k['notes'], (int) $k['snipeit_id']]);
+        $this->assertNull($k['assigned_type'], 'no longer checked out to its own duplicate');
+        $this->assertSame(['AT-DUP1', $keep], [$d['asset_tag'], (int) $d['merged_into_id']], 'tags swap; the duplicate points at the kept record');
+        $this->assertNotNull($d['deleted_at']);
+        $this->assertSame(2, $this->n('SELECT COUNT(*) FROM ticket_asset_map WHERE asset_id = ?', [$keep]));
+        $this->assertSame(0, $this->n('SELECT COUNT(*) FROM ticket_asset_map WHERE asset_id = ?', [$drop]));
+        $this->assertSame(0, $this->n('SELECT COUNT(*) FROM asset_history WHERE asset_id = ?', [$drop]));
+        $this->assertSame(1, $this->n('SELECT COUNT(*) FROM asset_files WHERE asset_id = ?', [$keep]));
+        $this->assertSame($keep, $this->n('SELECT assigned_id FROM assets WHERE id = ?', [$child]));
+        foreach (['AT-DUP1', 'AT-DUP2', '/inventory/' . $drop, 'https://x/hardware/4000000001'] as $label) {
+            $this->assertSame($keep, Assets::resolveScan($this->db, $label), $label);
+        }
+        $this->expectException(\InvalidArgumentException::class);
+        Assets::merge($this->db, $keep, $drop, [], $this->userId); // already merged
+    }
+
     public function test_for_new_ticket_accepts_live_asset_ids_only(): void
     {
         $id = $this->asset('AT-NEW');

@@ -61,6 +61,7 @@ $money = static fn($v): string => $v !== null && $v !== '' ? '$' . number_format
     <?php if (!$asset['deleted_at']): ?>
     <a href="/inventory/<?= (int) $asset['id'] ?>/edit" class="btn btn-sm btn-outline-secondary"><i class="bi bi-pencil me-1"></i>Edit</a>
     <a href="/inventory/labels?ids=<?= (int) $asset['id'] ?>" class="btn btn-sm btn-outline-secondary" title="Print a QR code label for this asset"><i class="bi bi-qr-code me-1"></i>Print label</a>
+    <a href="/inventory/merge?ids=<?= (int) $asset['id'] ?>" class="btn btn-sm btn-outline-secondary" title="This device was entered twice — combine the two records"><i class="bi bi-union me-1"></i>Merge duplicate</a>
     <?php if ($checkedOut): ?>
     <form method="POST" action="/inventory/<?= (int) $asset['id'] ?>/checkin" class="d-inline" onsubmit="return confirm('Check this asset in?');">
         <?= csrfField() ?>

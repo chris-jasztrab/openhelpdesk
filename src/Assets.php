@@ -83,14 +83,16 @@ class Assets
         if ($code === '') {
             return null;
         }
-        $live = ' AND deleted_at IS NULL';
+        // A merged duplicate's labels resolve to the live record it was merged into.
+        $sel  = 'SELECT COALESCE(k.id, a.id) FROM assets a LEFT JOIN assets k ON k.id = a.merged_into_id AND k.deleted_at IS NULL WHERE ';
+        $live = ' AND (a.deleted_at IS NULL OR k.id IS NOT NULL)';
         if (preg_match('~/hardware/(\d+)(?:[/?#]|$)~i', $code, $m)) {
-            $s = $db->prepare('SELECT id FROM assets WHERE snipeit_id = ?' . $live);
+            $s = $db->prepare($sel . 'a.snipeit_id = ?' . $live);
             $s->execute([(int) $m[1]]);
             return ($id = $s->fetchColumn()) !== false ? (int) $id : null;
         }
         if (preg_match('~/inventory/(\d+)(?:[/?#]|$)~i', $code, $m)) {
-            $s = $db->prepare('SELECT id FROM assets WHERE id = ?' . $live);
+            $s = $db->prepare($sel . 'a.id = ?' . $live);
             $s->execute([(int) $m[1]]);
             return ($id = $s->fetchColumn()) !== false ? (int) $id : null;
         }
@@ -99,13 +101,13 @@ class Assets
             $candidates[] = getSetting('asset_tag_prefix', '') . str_pad($code, (int) getSetting('asset_tag_zerofill', '5'), '0', STR_PAD_LEFT);
         }
         foreach ($candidates as $tag) {
-            $s = $db->prepare('SELECT id FROM assets WHERE asset_tag = ?' . $live);
+            $s = $db->prepare($sel . 'a.asset_tag = ?' . $live);
             $s->execute([$tag]);
             if (($id = $s->fetchColumn()) !== false) {
                 return (int) $id;
             }
         }
-        $s = $db->prepare('SELECT id FROM assets WHERE serial = ?' . $live . ' LIMIT 1');
+        $s = $db->prepare($sel . 'a.serial = ?' . $live . ' ORDER BY a.deleted_at IS NOT NULL LIMIT 1');
         $s->execute([$code]);
         return ($id = $s->fetchColumn()) !== false ? (int) $id : null;
     }
@@ -282,6 +284,93 @@ class Assets
         return $n;
     }
 
+    /** What the merge screen lets you pick, key => [label, columns that move together]. */
+    public const MERGE_FIELDS = [
+        'asset_tag'           => ['Asset tag', ['asset_tag']],
+        'name'                => ['Name', ['name']],
+        'serial'              => ['Serial', ['serial']],
+        'model_id'            => ['Model', ['model_id']],
+        'status_id'           => ['Status', ['status_id']],
+        'assigned'            => ['Checked out to', ['assigned_type', 'assigned_id', 'import_assignee', 'last_checkout_at', 'last_checkin_at']],
+        'location_id'         => ['Location', ['location_id']],
+        'default_location_id' => ['Default location', ['default_location_id']],
+        'supplier_id'         => ['Supplier', ['supplier_id']],
+        'order_number'        => ['Order number', ['order_number']],
+        'purchase_date'       => ['Purchase date', ['purchase_date']],
+        'purchase_cost'       => ['Purchase cost', ['purchase_cost']],
+        'warranty_months'     => ['Warranty months', ['warranty_months']],
+        'warranty'            => ['Warranty lookup', ['warranty_start', 'warranty_end', 'warranty_service', 'warranty_checked_at', 'warranty_error']],
+        'eol_date'            => ['End of life', ['eol_date']],
+        'audit'               => ['Audit', ['last_audit_at', 'next_audit_date']],
+        'image'               => ['Photo', ['image']],
+        'notes'               => ['Notes', ['notes']],
+    ];
+
+    /**
+     * Merge a duplicate into the record being kept. $pick maps a MERGE_FIELDS
+     * key to the asset id whose value wins ('both' joins the two notes); keys
+     * left out keep the kept record's value. Tickets, history, files and
+     * anything checked out to the duplicate move over. The duplicate is
+     * soft-deleted with merged_into_id set, so its link and labels lead to the
+     * kept record; when its tag is picked the two tags swap, so every tag ever
+     * printed still resolves. Caller owns the transaction. Returns the changes.
+     */
+    public static function merge(PDO $db, int $keepId, int $dropId, array $pick, ?int $userId): array
+    {
+        $s = $db->prepare('SELECT * FROM assets WHERE id IN (?, ?) AND deleted_at IS NULL');
+        $s->execute([$keepId, $dropId]);
+        $rows = array_column($s->fetchAll(PDO::FETCH_ASSOC), null, 'id');
+        if ($keepId === $dropId || !isset($rows[$keepId], $rows[$dropId])) {
+            throw new InvalidArgumentException('Both assets must exist and not be deleted.');
+        }
+        [$keep, $drop] = [$rows[$keepId], $rows[$dropId]];
+
+        $set = [];
+        foreach (self::MERGE_FIELDS as $key => [, $cols]) {
+            $from = $pick[$key] ?? $keepId;
+            if ($key === 'notes' && $from === 'both') {
+                $both = array_unique(array_filter([trim((string) $keep['notes']), trim((string) $drop['notes'])], static fn(string $n): bool => $n !== ''));
+                $set['notes'] = $both === [] ? null : implode("\n\n", $both);
+            } elseif ($from === $dropId) {
+                foreach ($cols as $c) {
+                    $set[$c] = $drop[$c];
+                }
+            }
+        }
+        if ($keep['snipeit_id'] === null && $drop['snipeit_id'] !== null) {
+            $set['snipeit_id'] = $drop['snipeit_id']; // the legacy Snipe-IT label is on this device too
+        }
+        $changes = self::changes($keep, $set, array_keys($set));
+
+        // Free the duplicate's unique tag / Snipe-IT id before the kept record takes them.
+        if (isset($changes['asset_tag'])) {
+            $db->prepare('UPDATE assets SET asset_tag = ? WHERE id = ?')->execute(['~merging-' . $dropId, $dropId]);
+        }
+        if (isset($changes['snipeit_id'])) {
+            $db->prepare('UPDATE assets SET snipeit_id = NULL WHERE id = ?')->execute([$dropId]);
+        }
+        if ($changes !== []) {
+            $cols = array_keys($changes);
+            $db->prepare('UPDATE assets SET ' . implode(', ', array_map(static fn(string $c): string => "`$c` = ?", $cols)) . ' WHERE id = ?')
+               ->execute([...array_map(static fn(string $c) => $set[$c], $cols), $keepId]);
+        }
+
+        $db->prepare('UPDATE IGNORE ticket_asset_map SET asset_id = ? WHERE asset_id = ?')->execute([$keepId, $dropId]);
+        $db->prepare('DELETE FROM ticket_asset_map WHERE asset_id = ?')->execute([$dropId]); // tickets already linked to both
+        $db->prepare('UPDATE asset_history SET asset_id = ? WHERE asset_id = ?')->execute([$keepId, $dropId]);
+        $db->prepare('UPDATE asset_files SET asset_id = ? WHERE asset_id = ?')->execute([$keepId, $dropId]);
+        $db->prepare("UPDATE assets SET assigned_id = ? WHERE assigned_type = 'asset' AND assigned_id = ? AND id <> ?")->execute([$keepId, $dropId, $keepId]);
+        // One record was checked out to the other: it would now be checked out to itself.
+        $db->prepare("UPDATE assets SET assigned_type = NULL, assigned_id = NULL WHERE id = ? AND assigned_type = 'asset' AND assigned_id IN (?, ?)")->execute([$keepId, $keepId, $dropId]);
+        $db->prepare('UPDATE assets SET merged_into_id = ? WHERE merged_into_id = ?')->execute([$keepId, $dropId]);
+        $db->prepare('UPDATE assets SET asset_tag = ?, deleted_at = NOW(), assigned_type = NULL, assigned_id = NULL, merged_into_id = ? WHERE id = ?')
+           ->execute([isset($changes['asset_tag']) ? $keep['asset_tag'] : $drop['asset_tag'], $keepId, $dropId]);
+
+        self::logHistory($db, $keepId, 'merged', array_filter(['from' => ['id' => $dropId, 'tag' => $drop['asset_tag']], 'changes' => $changes]), $userId);
+        logAudit('asset.merged', $keepId, 'asset', 'from=' . $drop['asset_tag'] . ' fields=' . implode(',', array_keys($changes)));
+        return $changes;
+    }
+
     /**
      * Check an asset out to a user, location or another asset. $key is the
      * user/location id, or the asset tag for type "asset". The asset's location
@@ -407,6 +496,7 @@ class Assets
             'file_deleted'    => 'bi-paperclip',
             'ticket_linked'   => 'bi-link-45deg',
             'ticket_unlinked' => 'bi-x-circle',
+            'merged'          => 'bi-union',
             default           => 'bi-dot',
         };
     }
@@ -433,7 +523,8 @@ class Assets
             'file_deleted'    => 'Removed file ' . e((string) ($d['filename'] ?? '')),
             'ticket_linked'   => 'Linked to ticket ' . ($ticket ?? ''),
             'ticket_unlinked' => 'Unlinked from ticket ' . ($ticket ?? ''),
-            default           => e(ucfirst(str_replace('_', ' ', $action))),
+            'merged'          => 'Merged in duplicate <span class="font-monospace">' . e((string) ($d['from']['tag'] ?? '')) . '</span> — its tickets, history and files are now here',
+            default          => e(ucfirst(str_replace('_', ' ', $action))),
         };
     }
 

@@ -1041,11 +1041,92 @@ $router->post('/inventory/{id}/restore', function (array $p) {
         flash('error', 'Invalid request.');
         redirect("/inventory/{$id}");
     }
-    $db->prepare('UPDATE assets SET deleted_at = NULL WHERE id = ?')->execute([$id]);
+    $db->prepare('UPDATE assets SET deleted_at = NULL, merged_into_id = NULL WHERE id = ?')->execute([$id]);
     Assets::logHistory($db, $id, 'restore', [], Auth::id());
     logAudit('asset.restored', $id, 'asset', null);
     flash('success', 'Asset restored.');
     redirect("/inventory/{$id}");
+});
+
+/**
+ * Merge two records of the same device: ?ids=a,b shows them side by side to
+ * pick each field; ?ids=a (from the asset page) asks for the duplicate first.
+ */
+$router->get('/inventory/merge', function () {
+    Auth::requirePermission('assets.manage');
+    $db   = Database::connect();
+    $ids  = array_values(array_unique(array_filter(array_map('intval', explode(',', requestScalar('ids'))))));
+    $with = trim(requestScalar('with'));
+    if (count($ids) === 1 && $with !== '') {
+        $other = Assets::resolveScan($db, $with);
+        if ($other === null || $other === $ids[0]) {
+            flash('error', 'No other asset has the tag or serial "' . $with . '".');
+            redirect('/inventory/merge?ids=' . $ids[0]);
+        }
+        redirect('/inventory/merge?ids=' . $ids[0] . ',' . $other);
+    }
+    if ($ids === [] || count($ids) > 2) {
+        flash('error', 'Tick exactly two assets to merge.');
+        redirect('/inventory');
+    }
+    $stmt = $db->prepare(assetSelect() . ' WHERE a.deleted_at IS NULL AND a.id IN (' . implode(',', array_fill(0, count($ids), '?')) . ') ORDER BY a.id');
+    $stmt->execute($ids);
+    $assets = $stmt->fetchAll();
+    if (count($assets) !== count($ids)) {
+        flash('error', 'One of those assets no longer exists or is deleted.');
+        redirect('/inventory');
+    }
+    $counts = $db->prepare(
+        'SELECT (SELECT COUNT(*) FROM ticket_asset_map WHERE asset_id = :a) AS tickets,
+                (SELECT COUNT(*) FROM asset_history WHERE asset_id = :b) AS history,
+                (SELECT COUNT(*) FROM asset_files WHERE asset_id = :c) AS files,
+                (SELECT COUNT(*) FROM assets WHERE assigned_type = "asset" AND assigned_id = :d AND deleted_at IS NULL) AS children'
+    );
+    foreach ($assets as &$a) {
+        $counts->execute(['a' => $a['id'], 'b' => $a['id'], 'c' => $a['id'], 'd' => $a['id']]);
+        $a['counts'] = $counts->fetch();
+    }
+    unset($a);
+    $suggest = [];
+    if (count($assets) === 1) {
+        $s = $db->prepare(assetSelect() . ' WHERE a.deleted_at IS NULL AND a.id <> ? AND ((a.serial <> "" AND a.serial = ?) OR (a.name <> "" AND a.name = ?)) ORDER BY a.asset_tag LIMIT 10');
+        $s->execute([$assets[0]['id'], $assets[0]['serial'], $assets[0]['name']]);
+        $suggest = $s->fetchAll();
+    }
+    render('inventory/merge', ['assets' => $assets, 'suggest' => $suggest]);
+});
+
+$router->post('/inventory/merge', function () {
+    Auth::requirePermission('assets.manage');
+    $db   = Database::connect();
+    $ids  = array_values(array_unique(array_filter(array_map('intval', explode(',', is_string($_POST['ids'] ?? null) ? $_POST['ids'] : '')))));
+    $keep = (int) ($_POST['keep'] ?? 0);
+    $drop = (int) (array_values(array_diff($ids, [$keep]))[0] ?? 0);
+    if (count($ids) !== 2 || !in_array($keep, $ids, true) || $drop === 0) {
+        flash('error', 'Choose which record to keep.');
+        redirect('/inventory');
+    }
+    if (!verifyCsrf($_POST['_token'] ?? '')) {
+        flash('error', 'Invalid request.');
+        redirect('/inventory/merge?ids=' . implode(',', $ids));
+    }
+    $pick = [];
+    foreach (is_array($_POST['pick'] ?? null) ? $_POST['pick'] : [] as $k => $v) {
+        if (isset(Assets::MERGE_FIELDS[$k]) && is_string($v)) {
+            $pick[$k] = $v === 'both' ? 'both' : (int) $v;
+        }
+    }
+    try {
+        $db->beginTransaction();
+        $changes = Assets::merge($db, $keep, $drop, $pick, Auth::id());
+        $db->commit();
+    } catch (InvalidArgumentException $e) {
+        $db->rollBack();
+        flash('error', $e->getMessage());
+        redirect('/inventory');
+    }
+    flash('success', 'Duplicate merged into this record' . ($changes === [] ? '' : ' (' . count($changes) . ' value' . (count($changes) === 1 ? '' : 's') . ' taken from it)') . '. Its tickets, history and files are here now.');
+    redirect('/inventory/' . $keep);
 });
 
 $router->post('/inventory/{id}/files', function (array $p) {
@@ -1316,6 +1397,10 @@ $router->get('/inventory/{id}', function (array $p) {
     if (!$asset) {
         http_response_code(404);
         render('errors/404', ['layout' => 'app', 'pageTitle' => 'Asset not found']);
+    }
+    if ($asset['merged_into_id'] !== null && $asset['deleted_at'] !== null) {
+        flash('info', $asset['asset_tag'] . ' was a duplicate and has been merged into this record.');
+        redirect('/inventory/' . (int) $asset['merged_into_id']);
     }
 
     // Tickets linked to this asset, each one checked against the viewer's

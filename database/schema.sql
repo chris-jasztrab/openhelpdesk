@@ -322,6 +322,7 @@ CREATE TABLE IF NOT EXISTS `assets` (
   `notes` text DEFAULT NULL,
   `created_by` int(10) unsigned DEFAULT NULL,
   `snipeit_id` int(10) unsigned DEFAULT NULL,
+  `merged_into_id` int(10) unsigned DEFAULT NULL,
   `deleted_at` datetime DEFAULT NULL,
   `created_at` timestamp NOT NULL DEFAULT current_timestamp(),
   `updated_at` timestamp NOT NULL DEFAULT current_timestamp() ON UPDATE current_timestamp(),

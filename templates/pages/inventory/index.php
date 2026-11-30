@@ -50,6 +50,8 @@ $th = static fn(string $col, string $text): string =>
         <button type="button" class="btn btn-sm btn-outline-secondary" id="bulkEditBtn" data-bs-toggle="modal" data-bs-target="#bulkModal"
                 data-base-count="<?= $bulkBase ?>" <?= $bulkBase > 0 ? '' : 'disabled' ?>
                 title="Change the model, status, <?= e(strtolower(label('location.singular'))) ?> or purchase details of the ticked assets, or of the whole filtered list"><i class="bi bi-pencil-square me-1"></i>Edit<?= $bulkBase > 0 ? ' (' . number_format($bulkBase) . ' filtered)' : '' ?></button>
+        <a href="/inventory/merge" class="btn btn-sm btn-outline-secondary disabled" id="mergeBtn" aria-disabled="true"
+           title="Tick the two records of a device entered twice to merge them"><i class="bi bi-union me-1"></i>Merge</a>
         <?php endif; ?>
         <a href="/inventory/audit" class="btn btn-sm btn-outline-secondary" title="Scan tags to record a physical inventory"><i class="bi bi-upc-scan me-1"></i>Audit mode</a>
         <a href="/inventory/import" class="btn btn-sm btn-outline-secondary" title="Add or update many assets from a CSV file"><i class="bi bi-upload me-1"></i>Import</a>
@@ -440,6 +442,10 @@ document.getElementById('coModal').addEventListener('show.bs.modal', function (e
         edit.disabled = !what;
         edit.innerHTML = '<i class="bi bi-pencil-square me-1"></i>Edit' + (what ? ' (' + what + ')' : '');
         document.getElementById('bulkIds').value = p.map(function (c) { return c.value; }).join(',');
+        var merge = document.getElementById('mergeBtn');
+        merge.classList.toggle('disabled', p.length !== 2);
+        merge.setAttribute('aria-disabled', p.length !== 2 ? 'true' : 'false');
+        merge.href = '/inventory/merge?ids=' + p.map(function (c) { return c.value; }).join(',');
         var n = p.length || base, label = n.toLocaleString() + ' asset' + (n === 1 ? '' : 's');
         document.getElementById('bulkCount').textContent = label + (p.length ? '' : ' (the whole filtered list)');
         document.getElementById('bulkCount2').textContent = label;

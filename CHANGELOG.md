@@ -11,6 +11,11 @@ To release a new version: update `config/version.php`, add a dated entry below u
 
 ---
 
+## 2.247.0 &mdash; 2026-11-30
+
+### Added
+- **Merge duplicate assets.** When a device has been entered twice, tick both records on the Inventory list and click *Merge*, or open one and click *Merge duplicate* and then scan or type the other's tag or serial. Records with the same serial or name are suggested. The two records appear side by side. Pick which one to keep (its link stays), then click the value you want for each field that differs: tag, name, serial, model, status, who it's checked out to, location, purchase and warranty details, audit dates, photo and notes. Notes can keep both. When one side is blank, the filled-in value is picked for you. The other record's tickets, history, files and anything checked out to it move to the kept record. It is then deleted, and its old link, QR label, Snipe-IT label and asset tag all open the kept record from then on. The kept record's History shows the merge and every value taken from the duplicate. Needs migration 097.
+
 ## 2.246.0 &mdash; 2026-11-30
 
 ### Added
