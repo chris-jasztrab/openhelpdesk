@@ -244,11 +244,18 @@
             clearTimeout(timer);
         }
         form.addEventListener('submit', goQuietForSubmit);
-        // Undo-send holds the real send past the quiet window above (its
-        // countdown can run up to 120s) and then submits natively, which fires
-        // no 'submit' event — it announces the send with this custom event so
-        // the pagehide flush can't resurrect the just-sent draft.
-        form.addEventListener('undosend:send', goQuietForSubmit);
+        // Every real send ends in a native form.submit() — "Create anyway" on
+        // the duplicate warning, the send after the duplicate check, the
+        // undo-send expiry, the reply views' onSend. It fires no 'submit'
+        // event and often lands after the quiet window above has run out, so
+        // the pagehide flush would re-save the draft the server just deleted.
+        // A native submit can't be cancelled — the page is leaving — so stop
+        // autosaving for good.
+        form.submit = function () {
+            suppressUntil = Infinity;
+            clearTimeout(timer);
+            HTMLFormElement.prototype.submit.call(form);
+        };
 
         document.addEventListener('visibilitychange', function () {
             if (document.visibilityState === 'hidden') flushIfDirty(true);

@@ -11,6 +11,11 @@ To release a new version: update `config/version.php`, add a dated entry below u
 
 ---
 
+## 2.249.1 — 2026-12-02
+
+### Fixed
+- **A ticket sent with "Create anyway" no longer comes back as a draft.** If the duplicate warning appeared and you chose **Create anyway — This is a Different Issue**, the ticket was created, but the next new-ticket form offered to restore it as an unsent draft. The page saved the form one last time as it left, after the server had already cleared the draft. A sent ticket or reply now stops autosaving the moment it is sent. This affected the staff and portal new-ticket forms whenever undo send is off.
+
 ## 2.249.0 — 2026-11-30
 
 ### Added
