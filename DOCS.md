@@ -513,6 +513,7 @@ Every ticket ends up in a group. The group is chosen in this order: the group ex
 
 - Moving a ticket into a status flagged **Pauses SLA** pauses the timers. Moving it back resumes them, extending the due dates by the paused business time.
 - Changing a ticket's priority or type recalculates its due dates under the new policy.
+- **Moving an open ticket to another group restarts its SLA** from that moment, so the new team isn't timed on the old one's delay. This applies when staff change the group, or pick a type that belongs to a different group. The new team owes its own first response, and the timeline records the restart. Automation rules and the API don't restart the clock.
 - **When a closed ticket is reopened** (global setting, with per-type overrides): keep the original due dates (the default), resume, restart both clocks, or restart only the resolution clock.
 
 ### Recalculation and Alerts
@@ -638,14 +639,14 @@ Mail that can't be delivered is held on **Settings → Email Queue**, where you 
 | Audience | Events |
 |----------|--------|
 | Staff | New ticket created (group members), ticket assigned to group, ticket assigned to agent, requester replies, note added |
-| Requester | New ticket confirmation, ticket assigned to an agent, agent adds a comment, ticket resolved, ticket closed |
+| Requester | New ticket confirmation, ticket assigned to an agent, ticket moved to another group, agent adds a comment, ticket resolved, ticket closed |
 | CC'd people | New ticket created, comment added, and a one-time "you were added as a CC" notice |
 
 Other emails: ticket merged, satisfaction survey, escalation to the next person in a path, escalation-rule reminders, overdue and update-due [ticket reminders](#ticket-reminders) to the ticket owner, forwarded tickets, password reset, scheduled reports, confidential-access security alerts, and Graph secret-expiry reminders.
 
 ### Email Templates
 
-**Settings → Email Templates** customises the subject, intro (rich text), button label and, where used, the message body. Templates: Ticket Created, Ticket Updated, Ticket Merged, CSAT Survey, Customer Reminder, Group Alerts, Agent Assigned, Group Assigned, Escalation Alert, Overdue Reminder and Update Due Reminder. There is also a **Shared Footer**. Click a token chip such as `{{ticket_id}}`, `{{first_name}}` or `{{sla}}` to insert it. **Editing for:** sets per-group overrides of the requester-facing templates. **Reset to default** restores the built-in text.
+**Settings → Email Templates** customises the subject, intro (rich text), button label and, where used, the message body. Templates: Ticket Created, Ticket Updated, Ticket Merged, CSAT Survey, Customer Reminder, Group Alerts, Agent Assigned, Group Assigned, Ticket Moved, Escalation Alert, Overdue Reminder and Update Due Reminder. There is also a **Shared Footer**. Click a token chip such as `{{ticket_id}}`, `{{first_name}}` or `{{sla}}` to insert it. **Editing for:** sets per-group overrides of the requester-facing templates. **Reset to default** restores the built-in text.
 
 ### Inbound Email
 

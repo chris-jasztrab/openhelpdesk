@@ -2646,7 +2646,45 @@ function syncTicketGroupToType(PDO $db, int $ticketId, ?int $newTypeId, ?int $ac
             . " to match the new type's default group",
     ]);
     notifyAssignedGroup($db, $ticketId, $typeGroupId);
+    ticketMovedGroup($db, $ticketId, $oldGroupId, $actorId);
     return true;
+}
+
+/**
+ * A staff member moved an open ticket from one group to another — by picking
+ * the group, or by picking a type that lives in another group. The new team
+ * gets a fresh SLA clock (the time the old team let run isn't theirs to answer
+ * for) and the requester is told who has their ticket now.
+ *
+ * Call AFTER the group change — and any type change or clearing that goes with
+ * it — is saved, passing the group the ticket was in before. No-ops unless the
+ * ticket is open and really went from one existing group to another, so first
+ * routing out of the no-group queue is not a "move". Pass $notify = false for
+ * bulk moves, which like every bulk action stay quiet towards requesters.
+ */
+function ticketMovedGroup(PDO $db, int $ticketId, ?int $oldGroupId, ?int $actorId, bool $notify = true): void
+{
+    if (!$oldGroupId) {
+        return;
+    }
+    $stmt = $db->prepare(
+        'SELECT t.group_id, t.status, og.name AS old_group, ng.name AS new_group
+         FROM tickets t
+         JOIN `groups` ng ON ng.id = t.group_id
+         JOIN `groups` og ON og.id = ?
+         WHERE t.id = ?'
+    );
+    $stmt->execute([$oldGroupId, $ticketId]);
+    $row = $stmt->fetch();
+    if (!$row || (int) $row['group_id'] === $oldGroupId
+        || in_array($row['status'], ticketClosedBucketSlugs(), true)) {
+        return;
+    }
+
+    Sla::restart($db, $ticketId, 'ticket moved from ' . $row['old_group'] . ' to ' . $row['new_group']);
+    if ($notify) {
+        notifyRequesterTicketMoved($db, $ticketId, $row['old_group'], $row['new_group'], $actorId);
+    }
 }
 
 /**
@@ -5455,6 +5493,12 @@ function getEmailTpl(string $name, array $rawTokens, ?int $groupId = null): arra
             'intro'   => 'A ticket has been assigned to your group.',
             'button'  => 'View Ticket',
         ],
+        // Keep in step with the same key in the Email Templates page's $defaults.
+        'ticket_moved' => [
+            'subject' => '[Ticket #{{ticket_id}}] Moved to {{new_group}}: {{subject}}',
+            'intro'   => 'Hi {{first_name}}, your ticket has been moved from {{old_group}} to {{new_group}}, who are the right team to help with this request. You don\'t need to do anything or submit it again. Everything you\'ve sent us so far has gone with the ticket, and someone from {{new_group}} will be in touch.',
+            'button'  => 'View Ticket',
+        ],
         'escalation_alert' => [
             'subject' => 'Escalation Alert: [Ticket #{{ticket_id}}] {{subject}}',
             'intro'   => 'An escalation rule has been triggered for a ticket that requires your attention.',
@@ -6076,6 +6120,71 @@ function notifyRequesterTicketAssigned(PDO $db, int $ticketId, int $agentId): vo
         '',
         $ticketId
     );
+}
+
+/**
+ * Email the requester that their ticket has been moved to another group, so a
+ * hand-off between teams isn't silent. Gated by the global
+ * `requester_ticket_moved` setting AND the requester's `notify_ticket_assigned`
+ * preference — both answer "who is handling my ticket". Skips when the
+ * requester moved it themselves. See ticketMovedGroup() for what counts as a
+ * move.
+ */
+function notifyRequesterTicketMoved(PDO $db, int $ticketId, string $oldGroup, string $newGroup, ?int $actorId): void
+{
+    if (!emailNotifyEnabled('requester_ticket_moved')) {
+        return;
+    }
+
+    $stmt = $db->prepare(
+        'SELECT t.subject, t.type_id, t.priority_id, tt.name AS type_name, tp.name AS priority_name,
+                u.id AS user_id, u.email, u.first_name, u.last_name, u.notify_ticket_assigned
+         FROM tickets t
+         JOIN users u ON t.created_by = u.id
+         LEFT JOIN ticket_types tt ON tt.id = t.type_id
+         LEFT JOIN ticket_priorities tp ON tp.id = t.priority_id
+         WHERE t.id = ?'
+    );
+    $stmt->execute([$ticketId]);
+    $row = $stmt->fetch();
+    if (!$row || (int) $row['user_id'] === (int) $actorId || !(bool) ($row['notify_ticket_assigned'] ?? 1)) {
+        return;
+    }
+
+    $userName = $row['first_name'] . ' ' . $row['last_name'];
+    $typeName = (string) ($row['type_name'] ?? '');
+    $priority = (string) ($row['priority_name'] ?? '');
+
+    $tpl = getEmailTpl('ticket-moved', [
+        'ticket_id'  => $ticketId,
+        'subject'    => $row['subject'],
+        'old_group'  => $oldGroup,
+        'new_group'  => $newGroup,
+        'type'       => $typeName,
+        'priority'   => $priority,
+        'user_name'  => $userName,
+        'first_name' => $row['first_name'],
+        'last_name'  => $row['last_name'],
+    ] + slaEmailTokens(
+        $db,
+        $row['type_id'] !== null ? (int) $row['type_id'] : null,
+        $row['priority_id'] !== null ? (int) $row['priority_id'] : null
+    ));
+
+    $emailHtml = renderEmail('ticket-moved', [
+        'ticketId'     => $ticketId,
+        'subject'      => $row['subject'],
+        'oldGroup'     => $oldGroup,
+        'newGroup'     => $newGroup,
+        'typeName'     => $typeName,
+        'priorityName' => $priority,
+        'ticketUrl'    => env('APP_URL', 'http://localhost:8000') . '/portal/tickets/' . $ticketId,
+        'introText'    => $tpl['intro'],
+        'buttonLabel'  => $tpl['button'],
+        'footerText'   => $tpl['footer'],
+    ]);
+
+    sendMail($row['email'], $userName, $tpl['subject'], $emailHtml, '', $ticketId);
 }
 
 /**

@@ -577,6 +577,8 @@ $router->post('/api/tickets/{id}/set-type', function (array $p) {
         }
         $db->prepare('INSERT INTO ticket_timeline (ticket_id, user_id, action, details, is_internal) VALUES (?, ?, ?, ?, 0)')
            ->execute([$ticketId, Auth::id(), 'type_changed', 'Type changed from ' . $oldName . ' to ' . ($typeName ?? 'None')]);
+        // Same recalculation the ticket page's type change makes.
+        Sla::onTypeChanged($db, $ticketId, $typeId);
         // Type maps 1:1 to a default group — move the ticket into the new type's group.
         syncTicketGroupToType($db, $ticketId, $typeId, Auth::id());
         runAutomations($db, $ticketId, 'ticket_updated');
@@ -632,6 +634,7 @@ $router->post('/api/tickets/{id}/set-group', function (array $p) {
         // A ticket type maps 1:1 to a default group — clear a now-mismatched type.
         $typeCleared = clearTicketTypeIfGroupMismatch($db, $ticketId, $groupId, Auth::id());
         if ($groupId) { notifyAssignedGroup($db, $ticketId, $groupId); }
+        ticketMovedGroup($db, $ticketId, $oldGroupId, Auth::id());
         runAutomations($db, $ticketId, 'ticket_updated');
     }
 

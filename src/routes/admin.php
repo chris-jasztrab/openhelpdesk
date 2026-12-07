@@ -4997,11 +4997,17 @@ $router->post('/admin/tickets/bulk', function () {
                 $chk->execute([$groupId]);
                 if (!$chk->fetchColumn()) { flash('error', 'Invalid group.'); redirect('/admin/tickets'); }
             }
+            // Each ticket's group before the move, so ticketMovedGroup() can tell a real move.
+            $oldGroups = $db->prepare("SELECT id, group_id FROM tickets WHERE id IN ({$placeholders})");
+            $oldGroups->execute($ticketIds);
+            $oldGroups = $oldGroups->fetchAll(PDO::FETCH_KEY_PAIR);
             $db->prepare("UPDATE tickets SET group_id = ? WHERE id IN ({$placeholders})")
                ->execute(array_merge([$groupId], $ticketIds));
             // Type maps 1:1 to a default group — clear a now-mismatched type per ticket.
             foreach ($ticketIds as $bulkTicketId) {
                 clearTicketTypeIfGroupMismatch($db, (int) $bulkTicketId, $groupId, Auth::id());
+                // SLA restarts for the new team; no requester email, like every bulk action.
+                ticketMovedGroup($db, (int) $bulkTicketId, (int) ($oldGroups[$bulkTicketId] ?? 0) ?: null, Auth::id(), false);
             }
             logAudit(
                 'ticket.bulk_group_changed',
@@ -6265,6 +6271,7 @@ $router->post('/admin/tickets/{id}/update', function (array $p) {
         if (clearTicketTypeIfGroupMismatch($db, $id, $newGroup, Auth::id()) && !in_array('type', $changes, true)) {
             $changes[] = 'type';
         }
+        ticketMovedGroup($db, $id, $oldGroup, Auth::id());
     }
 
     // Due date — may carry a customer reply from the "past the SLA date" modal.
@@ -7538,7 +7545,8 @@ $router->get('/admin/settings/email-templates', function () {
         'email_subject_group_alerts',          'email_intro_group_alerts',          'email_button_group_alerts',
         'email_subject_ticket_assigned_agent', 'email_intro_ticket_assigned_agent', 'email_button_ticket_assigned_agent',
         'email_subject_ticket_assigned_group', 'email_intro_ticket_assigned_group', 'email_button_ticket_assigned_group',
-        'email_subject_escalation_alert',      'email_intro_escalation_alert',      'email_button_escalation_alert',
+        'email_subject_ticket_moved',          'email_intro_ticket_moved',          'email_button_ticket_moved',
+        'email_subject_escalation_alert',     'email_intro_escalation_alert',      'email_button_escalation_alert',
         'email_subject_ticket_overdue',        'email_intro_ticket_overdue',        'email_button_ticket_overdue',
         'email_subject_ticket_update_due',     'email_intro_ticket_update_due',     'email_button_ticket_update_due',
         'email_footer_text',
@@ -7616,7 +7624,7 @@ $router->post('/admin/settings/email-templates', function () {
     $groupQs      = $scoped ? '&group=' . $gid : '';
 
     // Reset buttons clear settings back to default (empty = use hardcoded default)
-    if (isset($_POST['reset_template']) && in_array($_POST['reset_template'], ['ticket_created', 'ticket_updated', 'ticket_merged', 'csat_survey', 'ticket_reminder', 'group_alerts', 'ticket_assigned_agent', 'ticket_assigned_group', 'escalation_alert', 'ticket_overdue', 'ticket_update_due'], true)) {
+    if (isset($_POST['reset_template']) && in_array($_POST['reset_template'], ['ticket_created', 'ticket_updated', 'ticket_merged', 'csat_survey', 'ticket_reminder', 'group_alerts', 'ticket_assigned_agent', 'ticket_assigned_group', 'ticket_moved', 'escalation_alert', 'ticket_overdue', 'ticket_update_due'], true)) {
         $tpl = $_POST['reset_template'];
         setSetting("email_subject_{$tpl}{$suffix}", '');
         setSetting("email_intro_{$tpl}{$suffix}", '');
@@ -7646,7 +7654,7 @@ $router->post('/admin/settings/email-templates', function () {
         setSetting('email_intro_group_alerts',   trim($_POST['email_intro_group_alerts']   ?? ''));
         setSetting('email_button_group_alerts',  trim($_POST['email_button_group_alerts']  ?? ''));
         flash('success', 'Group alerts settings saved.');
-    } elseif (in_array($tab, ['ticket_assigned_agent', 'ticket_assigned_group', 'escalation_alert', 'ticket_overdue', 'ticket_update_due'], true)) {
+    } elseif (in_array($tab, ['ticket_assigned_agent', 'ticket_assigned_group', 'ticket_moved', 'escalation_alert', 'ticket_overdue', 'ticket_update_due'], true)) {
         setSetting("email_subject_{$tab}", trim($_POST["email_subject_{$tab}"] ?? ''));
         setSetting("email_intro_{$tab}",   trim($_POST["email_intro_{$tab}"]   ?? ''));
         setSetting("email_button_{$tab}",  trim($_POST["email_button_{$tab}"]  ?? ''));
@@ -7680,7 +7688,7 @@ $router->get('/admin/settings/email-notifications', function () {
     $keys = [
         'agent_new_ticket', 'agent_assigned_group', 'agent_assigned_agent',
         'agent_requester_reply', 'agent_note_added',
-        'requester_new_ticket', 'requester_ticket_assigned', 'requester_agent_comment',
+        'requester_new_ticket', 'requester_ticket_assigned', 'requester_ticket_moved', 'requester_agent_comment',
         'requester_ticket_resolved', 'requester_ticket_closed',
         'cc_new_ticket', 'cc_note_added',
     ];
@@ -7703,7 +7711,7 @@ $router->post('/admin/settings/email-notifications', function () {
     $keys = [
         'agent_new_ticket', 'agent_assigned_group', 'agent_assigned_agent',
         'agent_requester_reply', 'agent_note_added',
-        'requester_new_ticket', 'requester_ticket_assigned', 'requester_agent_comment',
+        'requester_new_ticket', 'requester_ticket_assigned', 'requester_ticket_moved', 'requester_agent_comment',
         'requester_ticket_resolved', 'requester_ticket_closed',
         'cc_new_ticket', 'cc_note_added',
     ];

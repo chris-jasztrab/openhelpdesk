@@ -213,6 +213,7 @@ I've confirmed the fix is deployed and the user has verified it works.
         <tr><td colspan="2" class="fw-semibold text-body">Ticket Requester Notifications</td></tr>
         <tr><td>New Ticket Created (Confirmation)</td><td>The requester, from every channel (portal, staff-created, email, API).</td></tr>
         <tr><td>Ticket Assigned to Agent</td><td>The requester, naming who is handling it.</td></tr>
+        <tr><td>Ticket Moved to Another Group</td><td>The requester, when staff move their open ticket from one group to another, either by changing the group or by picking a type that belongs to another group. Not sent for bulk moves from the ticket list, or when the requester moved the ticket themselves. Requesters who turned off <em>Ticket assigned</em> emails don't get it.</td></tr>
         <tr><td>Agent Adds Comment to Ticket</td><td>The requester, on each public staff reply.</td></tr>
         <tr><td>Ticket Resolved / Ticket Closed</td><td>The requester, when the ticket enters the default resolved or closed status.</td></tr>
         <tr><td colspan="2" class="fw-semibold text-body">CC Notifications</td></tr>
@@ -240,6 +241,7 @@ I've confirmed the fix is deployed and the user has verified it works.
         <tr><td><strong>Ticket Created</strong></td><td>A ticket is submitted (requester confirmation).</td></tr>
         <tr><td><strong>Ticket Updated</strong></td><td>Staff post a public reply.</td></tr>
         <tr><td><strong>Ticket Merged</strong></td><td>A requester's ticket is merged into another.</td></tr>
+        <tr><td><strong>Ticket Moved</strong></td><td>Staff move a requester's open ticket to another group. Tokens include <code>{{old_group}}</code> and <code>{{new_group}}</code>.</td></tr>
         <tr><td><strong>CSAT Survey</strong></td><td>A satisfaction survey is sent.</td></tr>
         <tr><td><strong>Customer Reminder</strong></td><td>An escalation rule's <em>Send reminder email to customer</em> action fires.</td></tr>
         <tr><td><strong>Group Alerts</strong></td><td>A new ticket alert goes to a group.</td></tr>

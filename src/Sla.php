@@ -1211,6 +1211,77 @@ class Sla
     }
 
     /**
+     * Give an open ticket a fresh SLA clock from now — for a ticket handed to
+     * another team, so the new team isn't timed on the old one's delay.
+     *
+     * Both legs restart from the ticket's current type and priority, and
+     * first_responded_at is cleared: the new team owes its own first response,
+     * exactly as the 'restart' reopen behaviour treats a reopened ticket. A
+     * pause in progress keeps running but is re-stamped to now, so resume()
+     * doesn't also credit the time spent paused before the move.
+     *
+     * Left alone: exempt tickets, tickets with no priority or no policy (there
+     * is nothing to time against — onTypeChanged() has already cleared or kept
+     * their dates), and closed tickets, whose SLA result is history that
+     * re-filing must not rewrite.
+     *
+     * @param string $reason Finishes the timeline note "SLA restarted: …"
+     * @return bool True when the clock was restarted
+     */
+    public static function restart(PDO $db, int $ticketId, string $reason): bool
+    {
+        if (!slaEnabled()) {
+            return false;
+        }
+
+        $stmt = $db->prepare(
+            'SELECT status, type_id, priority_id, sla_exempt, sla_paused_at, sla_started_at, created_at,
+                    first_response_due_at, resolution_due_at, first_responded_at
+             FROM tickets WHERE id = ?'
+        );
+        $stmt->execute([$ticketId]);
+        $ticket = $stmt->fetch(PDO::FETCH_ASSOC);
+        if (!$ticket || !empty($ticket['sla_exempt']) || empty($ticket['priority_id'])
+            || in_array($ticket['status'], ticketClosedBucketSlugs(), true)) {
+            return false;
+        }
+
+        $typeId = $ticket['type_id'] !== null ? (int) $ticket['type_id'] : null;
+        $biz    = self::getBusinessSchedule($typeId, $db);
+        $policy = $biz !== null ? self::findPolicy($db, $typeId, (int) $ticket['priority_id']) : null;
+        if (!$policy) {
+            return false;
+        }
+
+        $now   = new DateTimeImmutable('now', self::storageTimezone());
+        $stamp = $now->format('Y-m-d H:i:s');
+        [$responseDue, $resolutionDue] = self::dueDatesFor($policy, $now, $biz, self::getExcludedDates($db));
+
+        $updates = [
+            'sla_started_at'        => $stamp,
+            'first_response_due_at' => $responseDue,
+            'resolution_due_at'     => $resolutionDue,
+            'first_responded_at'    => null,
+        ];
+        if (!empty($ticket['sla_paused_at'])) {
+            $updates['sla_paused_at'] = $stamp;
+        }
+        // Same write a 'restart' reopen makes: columns, the resulting state (so
+        // cron sees no transition to announce) and the due date that follows it.
+        self::writeReopenUpdate($db, $ticketId, $updates, $ticket, $now);
+
+        if (!empty($ticket['first_responded_at'])) {
+            // The column was just cleared — the timeline is now its only record.
+            $reason .= ' (previous first response ' . $ticket['first_responded_at'] . ')';
+        }
+        $db->prepare(
+            'INSERT INTO ticket_timeline (ticket_id, user_id, action, details, is_internal) VALUES (?, NULL, ?, ?, 1)'
+        )->execute([$ticketId, 'sla_set', 'SLA restarted: ' . $reason]);
+
+        return true;
+    }
+
+    /**
      * The single entry point for everything SLA does on a status change.
      *
      * This used to be an `if (pauses) pause() elseif (was paused) resume()` block

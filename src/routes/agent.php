@@ -1299,11 +1299,17 @@ $router->post('/agent/tickets/bulk', function () {
                 $chk->execute([$groupId]);
                 if (!$chk->fetchColumn()) { flash('error', 'Invalid group.'); redirect('/agent/tickets'); }
             }
+            // Each ticket's group before the move, so ticketMovedGroup() can tell a real move.
+            $oldGroups = $db->prepare("SELECT id, group_id FROM tickets WHERE id IN ({$placeholders})");
+            $oldGroups->execute($ticketIds);
+            $oldGroups = $oldGroups->fetchAll(PDO::FETCH_KEY_PAIR);
             $db->prepare("UPDATE tickets SET group_id = ? WHERE id IN ({$placeholders})")
                ->execute(array_merge([$groupId], $ticketIds));
             // Type maps 1:1 to a default group — clear a now-mismatched type per ticket.
             foreach ($ticketIds as $bulkTicketId) {
                 clearTicketTypeIfGroupMismatch($db, (int) $bulkTicketId, $groupId, Auth::id());
+                // SLA restarts for the new team; no requester email, like every bulk action.
+                ticketMovedGroup($db, (int) $bulkTicketId, (int) ($oldGroups[$bulkTicketId] ?? 0) ?: null, Auth::id(), false);
             }
             logAudit(
                 'ticket.bulk_group_changed',
@@ -2687,6 +2693,7 @@ $router->post('/agent/tickets/{id}/update', function (array $p) {
         if (clearTicketTypeIfGroupMismatch($db, $id, $newGroup, Auth::id()) && !in_array('type', $changes, true)) {
             $changes[] = 'type';
         }
+        ticketMovedGroup($db, $id, $oldGroup, Auth::id());
     }
 
     // Due date — may carry a customer reply from the "past the SLA date" modal.

@@ -11,6 +11,15 @@ To release a new version: update `config/version.php`, add a dated entry below u
 
 ---
 
+## 2.250.0 — 2026-12-07
+
+### Added
+- **Moving a ticket to another group restarts its SLA.** A ticket filed under the wrong team used to arrive with the first team's delay already counted against it. When staff move an open ticket from one group to another, by changing its group or by picking a type that belongs to a different group, both SLA deadlines now start again from that moment and the new team owes its own first response. The timeline records "SLA restarted: ticket moved from … to …". Closed and SLA-exempt tickets are left alone, and a type change inside the same group still recalculates from the original start. Automation rules and the API don't restart the clock.
+- **The requester is told when their ticket moves.** A new **Ticket Moved** email goes to the ticket's creator, naming the group it left and the group that has it now. Edit its subject, intro and button under **Settings → Email Templates → Ticket Moved**; its tokens include `{{old_group}}`, `{{new_group}}`, `{{type}}`, `{{priority}}` and the `{{sla}}` set. Switch it on or off under **Settings → Email Notifications → Ticket Moved to Another Group** (on by default). Requesters who turned off "Ticket assigned" emails don't get it, and bulk moves from the ticket list don't send it.
+
+### Fixed
+- **Changing the type from the ticket list now recalculates the SLA.** The list's type picker saved the new type without touching the deadlines. It now does what the ticket page does.
+
 ## 2.249.1 — 2026-12-02
 
 ### Fixed

@@ -123,7 +123,8 @@ $breadcrumbs  = [['label'=>'Admin','url'=>'/admin'],['label'=>'Docs','url'=>'/ad
 <div class="card border-0 shadow-sm mb-4">
 <div class="card-body p-4">
 <h5 class="fw-semibold mb-3"><i class="bi bi-arrow-repeat text-primary me-2"></i>Changing Priority or Type</h5>
-<p class="text-muted mb-0">When a ticket's priority or type changes, its deadlines are recalculated from the ticket's original SLA start using the targets for the new priority and type. If the new combination has no targets, the ticket's SLA is cleared. A first response already given still counts.</p>
+<p class="text-muted">When a ticket's priority or type changes, its deadlines are recalculated from the ticket's original SLA start using the targets for the new priority and type. If the new combination has no targets, the ticket's SLA is cleared. A first response already given still counts.</p>
+<p class="text-muted mb-0"><strong>Moving an open ticket to another group restarts its SLA.</strong> When staff change the group, or pick a type that belongs to a different group (which moves the ticket there), both deadlines are measured afresh from that moment, so the new team isn't timed on the old one's delay. The new team owes its own first response, and the timeline records <em>SLA restarted: ticket moved from &hellip; to &hellip;</em>. The requester is emailed about the move (see <a href="/admin/docs/email">Email</a>). A type change that stays inside the same group only recalculates as described above. Closed and SLA-exempt tickets are left as they are, and automation rules and the API don't restart the clock.</p>
 </div>
 </div>
 
