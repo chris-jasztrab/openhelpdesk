@@ -11288,29 +11288,38 @@ function ticketKbDraft(PDO $db, int $ticketId): array
 }
 
 /**
- * "Close and reopen on reply": a closed ticket whose reopen_on_reply_until has
- * not passed goes back to the default new status when its requester replies.
- * Called from every requester reply path (portal, email, API) before the reply
- * is stored. Returns true if it reopened.
+ * The requester answered, so the ticket goes back to the default new status:
+ *  - a Waiting on Customer ticket, always;
+ *  - "Close and reopen on reply": a closed ticket whose reopen_on_reply_until
+ *    has not passed.
+ * Called from every requester reply path (portal, email, API, Teams) before the
+ * reply is stored, and from the portal edit of a Waiting on Customer ticket.
+ * Returns true only for the closed-ticket reopen, which callers announce; the
+ * Waiting on Customer move needs no announcement.
  */
 function reopenOnRequesterReply(PDO $db, int $ticketId, int $userId): bool
 {
     $s = $db->prepare('SELECT status, created_by, reopen_on_reply_until FROM tickets WHERE id = ?');
     $s->execute([$ticketId]);
     $t = $s->fetch();
-    if (!$t || $t['reopen_on_reply_until'] === null || (int) $t['created_by'] !== $userId
+    if (!$t || (int) $t['created_by'] !== $userId) {
+        return false;
+    }
+    $waiting = $t['status'] === 'waiting_on_customer';
+    if (!$waiting && ($t['reopen_on_reply_until'] === null
         || strtotime($t['reopen_on_reply_until']) < time()
-        || !in_array($t['status'], ticketClosedBucketSlugs(), true)) {
+        || !in_array($t['status'], ticketClosedBucketSlugs(), true))) {
         return false;
     }
     $newStatus = ticketDefaultNewStatusSlug();
+    $why       = $waiting ? 'the requester responded' : 'reopened: the requester replied';
     $db->prepare('UPDATE tickets SET status = ? WHERE id = ?')->execute([$newStatus, $ticketId]);
     $db->prepare(
         'INSERT INTO ticket_timeline (ticket_id, user_id, action, details, is_internal) VALUES (?, ?, ?, ?, 0)'
-    )->execute([$ticketId, $userId, 'status_changed', "Status changed from {$t['status']} to {$newStatus} (reopened: the requester replied)"]);
+    )->execute([$ticketId, $userId, 'status_changed', "Status changed from {$t['status']} to {$newStatus} ({$why})"]);
     notifyAgentStatusChanged($db, $ticketId, $t['status'], $newStatus, $userId);
-    Sla::onStatusChanged($db, $ticketId, $t['status'], $newStatus); // also clears the window
-    return true;
+    Sla::onStatusChanged($db, $ticketId, $t['status'], $newStatus); // resumes a paused clock; also clears the window
+    return !$waiting;
 }
 
 /**

@@ -11,6 +11,11 @@ To release a new version: update `config/version.php`, add a dated entry below u
 
 ---
 
+## 2.252.0 — 2026-12-08
+
+### Changed
+- **A requester's answer puts a Waiting on Customer ticket back to Open.** When an agent sets a ticket to Waiting on Customer and the requester then replies (on the portal, by email, through the API or in Teams) or edits the ticket on the portal, the ticket moves back to Open (the default status for new tickets) by itself, and the paused SLA clock starts again. The timeline records the change, and the assigned agent and staff watchers get the usual status-change notification. Replies from anyone other than the requester, such as staff or people on CC, leave the status alone.
+
 ## 2.251.0 — 2026-12-08
 
 ### Added

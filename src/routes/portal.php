@@ -1017,6 +1017,10 @@ $router->post('/portal/tickets/{id}/edit', function (array $p) {
         'INSERT INTO ticket_timeline (ticket_id, user_id, action, details, is_internal) VALUES (?, ?, ?, ?, 1)'
     )->execute([$id, $uid, 'edited', implode("\n", $changes)]);
 
+    if ($ticket['status'] === 'waiting_on_customer') {
+        reopenOnRequesterReply($db, $id, $uid); // the edit is their answer: back to the team
+    }
+
     flash('success', 'Ticket updated.');
     redirect("/portal/tickets/{$id}");
 });
