@@ -610,6 +610,29 @@
         }, true);
     })();
     </script>
+    <script>
+    /* Say a file is over the upload limit the moment it's picked, not after the
+       reply has gone out without it. Only ticket attachment pickers
+       (name="attachments[]"): all of them are stored against UPLOAD_MAX_SIZE.
+       Capture phase, so the page's own change handlers (thumbnails, floor photo
+       queues) already see the trimmed list. */
+    (function () {
+        var max = <?= (int) UPLOAD_MAX_SIZE ?>, limit = <?= json_encode(formatFileSize(UPLOAD_MAX_SIZE)) ?>;
+        document.addEventListener('change', function (e) {
+            var input = e.target;
+            if (!input.matches || !input.matches('input[type=file][name="attachments[]"]')) return;
+            var keep = new DataTransfer(), big = [];
+            Array.prototype.forEach.call(input.files, function (f) {
+                if (f.size > max) big.push(f.name + ' (' + (f.size / 1048576).toFixed(1) + ' MB)');
+                else keep.items.add(f);
+            });
+            if (!big.length) return;
+            input.files = keep.files;
+            alert('Too large to attach (limit ' + limit + ' per file):\n\n' + big.join('\n')
+                + '\n\nIt was removed. Shrink it, or share a link to it instead.');
+        }, true);
+    })();
+    </script>
     <?php endif; ?>
     <?php require ROOT_DIR . '/templates/partials/table-resize.php'; ?>
 </body>

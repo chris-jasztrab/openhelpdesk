@@ -401,6 +401,18 @@ function flashReplyTooLong(PDO $db, string $context, int $ticketId, array $paylo
 }
 
 /**
+ * Refuse a reply whose attachment(s) can't be stored: sending it anyway emails
+ * the requester a "see attached" with nothing attached. Text kept as above.
+ */
+function flashReplyAttachmentProblems(PDO $db, string $context, int $ticketId, array $payload, array $problems): void
+{
+    $kept = ticketDraftSave($db, (int) Auth::id(), $context, $ticketId, $payload);
+    flash('error', 'Nothing was sent — ' . implode('; ', $problems) . '. '
+        . ($kept ? 'Your text is back in the box below: ' : '')
+        . 'remove or replace that file and send again.');
+}
+
+/**
  * Neutralise CSV / DDE formula injection. Spreadsheet apps (Excel, LibreOffice)
  * execute a cell whose text begins with = + - @ (or a leading tab / CR). Prefix
  * any such value with a single quote so it is treated as literal text. Run every
@@ -1557,40 +1569,70 @@ function safeUploadExtension(string $mime, string $clientName): string
     return $ext;
 }
 
-function handleAttachmentUploads(string $fieldName = 'attachments'): array
+/**
+ * The files posted in $fieldName, one row each (tmp_name, error, name, size).
+ * Only empty picker slots are skipped: a file PHP refused for size arrives with
+ * an empty tmp_name, and it must still be reported rather than vanish.
+ */
+function postedFiles(string $fieldName = 'attachments'): array
 {
-    if (empty($_FILES[$fieldName]['tmp_name'])) {
+    $f = $_FILES[$fieldName] ?? null;
+    if (!is_array($f) || !isset($f['error'])) {
         return [];
     }
+    $rows = [];
+    foreach ((array) $f['error'] as $i => $error) {
+        if ((int) $error === UPLOAD_ERR_NO_FILE) {
+            continue;
+        }
+        $rows[] = [
+            'tmp_name' => (string) ((array) $f['tmp_name'])[$i],
+            'error'    => (int) $error,
+            'name'     => (string) ((array) $f['name'])[$i],
+            'size'     => (int) ((array) $f['size'])[$i],
+        ];
+    }
+    return $rows;
+}
 
+/** Why a posted file can't be attached (plain text for flash()), or null when it can. */
+function attachmentUploadProblem(array $file): ?string
+{
+    $name = $file['name'];
+    if (in_array($file['error'], [UPLOAD_ERR_INI_SIZE, UPLOAD_ERR_FORM_SIZE], true) || $file['size'] > UPLOAD_MAX_SIZE) {
+        return 'File too large (max ' . formatFileSize(UPLOAD_MAX_SIZE) . "): {$name}";
+    }
+    if ($file['error'] !== UPLOAD_ERR_OK || $file['tmp_name'] === '') {
+        return "Upload error for file: {$name}";
+    }
+    if (!in_array(mime_content_type($file['tmp_name']), UPLOAD_ALLOWED_TYPES, true)) {
+        return "File type not allowed: {$name}";
+    }
+    return null;
+}
+
+/**
+ * Every reason a file posted in $fieldName would be dropped. Reply routes check
+ * this BEFORE posting, so a reply never goes out missing the file it promised
+ * (ticket #80103, 2026-12-04: a PDF over the then-20 MB limit was dropped after
+ * the reply email had already gone to the requester).
+ */
+function attachmentUploadProblems(string $fieldName = 'attachments'): array
+{
+    return array_values(array_filter(array_map('attachmentUploadProblem', postedFiles($fieldName))));
+}
+
+function handleAttachmentUploads(string $fieldName = 'attachments'): array
+{
     $attachments = [];
-    $files = $_FILES[$fieldName];
-    $count = is_array($files['tmp_name']) ? count($files['tmp_name']) : 1;
 
-    for ($i = 0; $i < $count; $i++) {
-        $tmpName = is_array($files['tmp_name']) ? $files['tmp_name'][$i] : $files['tmp_name'];
-        $error   = is_array($files['error'])    ? $files['error'][$i]    : $files['error'];
-        $name    = is_array($files['name'])      ? $files['name'][$i]    : $files['name'];
-        $size    = is_array($files['size'])      ? $files['size'][$i]    : $files['size'];
-
-        if (empty($tmpName) || $error === UPLOAD_ERR_NO_FILE) {
+    foreach (postedFiles($fieldName) as $file) {
+        if ($problem = attachmentUploadProblem($file)) {
+            flash('error', $problem);   // flash.php escapes on output
             continue;
         }
-        if ($error !== UPLOAD_ERR_OK) {
-            flash('error', "Upload error for file: " . e($name));
-            continue;
-        }
-
+        ['tmp_name' => $tmpName, 'name' => $name, 'size' => $size] = $file;
         $mime = mime_content_type($tmpName);
-        if (!in_array($mime, UPLOAD_ALLOWED_TYPES, true)) {
-            flash('error', "File type not allowed: " . e($name));
-            continue;
-        }
-        if ($size > UPLOAD_MAX_SIZE) {
-            $maxMB = UPLOAD_MAX_SIZE / 1024 / 1024;
-            flash('error', "File too large (max {$maxMB}MB): " . e($name));
-            continue;
-        }
 
         // Derive the stored extension from the validated MIME, not the client
         // filename, so a renamed executable can't land on disk as e.g. .php.

@@ -5905,6 +5905,11 @@ $router->post('/admin/tickets/{id}/comment', function (array $p) {
         redirect('/admin/tickets');
     }
 
+    if ($problems = attachmentUploadProblems()) {
+        flashReplyAttachmentProblems($db, 'reply', $id, ['html' => $message, 'extras' => ['mode' => $isInternal ? 'note' : 'reply']], $problems);
+        redirect("/admin/tickets/{$id}");
+    }
+
     // Move pasted screenshots out of the HTML and into attachment storage before
     // the INSERT — `details` is TEXT, and a base64 data URI overflows it.
     $typed   = $message;

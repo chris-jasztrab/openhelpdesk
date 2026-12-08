@@ -2304,6 +2304,11 @@ $router->post('/agent/tickets/{id}/comment', function (array $p) {
     }
     _agentRequireTicketAccess($db, $commentTicket);
 
+    if ($problems = attachmentUploadProblems()) {
+        flashReplyAttachmentProblems($db, 'reply', $id, ['html' => $message, 'extras' => ['mode' => $isInternal ? 'note' : 'reply']], $problems);
+        redirect("/agent/tickets/{$id}");
+    }
+
     // Move pasted screenshots out of the HTML and into attachment storage before
     // the INSERT — `details` is TEXT, and a base64 data URI overflows it.
     $typed   = $message;

@@ -11,6 +11,13 @@ To release a new version: update `config/version.php`, add a dated entry below u
 
 ---
 
+## 2.250.1 — 2026-12-08
+
+### Fixed
+- **A reply no longer goes out without the file it mentions.** If a file attached to a reply was too large or of a type that isn't allowed, the reply was still posted and emailed to the requester. The file was dropped, and the error appeared only after the email had gone. Now nothing is sent: the message explains which file was the problem, and your text is put back in the reply box so you can remove or replace the file and send again. This applies to staff replies, internal notes and portal comments.
+- **Oversized files are caught when you pick them.** Choosing a file larger than the upload limit on any ticket attachment picker now shows a warning straight away and removes that file, leaving the others you picked.
+- **A file larger than the server's own PHP limit is now reported.** Before, it disappeared without any message. Error messages for file names containing `&` or quotes no longer show `&amp;`.
+
 ## 2.250.0 — 2026-12-07
 
 ### Added

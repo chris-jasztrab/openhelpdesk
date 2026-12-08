@@ -832,6 +832,11 @@ $router->post('/portal/tickets/{id}/comment', function (array $p) {
         redirect('/portal/tickets');
     }
 
+    if ($problems = attachmentUploadProblems()) {
+        flashReplyAttachmentProblems($db, 'portal_reply', $id, ['fields' => ['message' => $message]], $problems);
+        redirect("/portal/tickets/{$id}");
+    }
+
     // Move pasted screenshots out of the HTML and into attachment storage before
     // the INSERT — `details` is TEXT, and a base64 data URI overflows it.
     $typed   = $message;
