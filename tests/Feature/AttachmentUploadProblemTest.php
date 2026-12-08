@@ -49,6 +49,32 @@ class AttachmentUploadProblemTest extends TestCase
         ], attachmentUploadProblems());
     }
 
+    public function test_ini_sizes_parse_like_php(): void
+    {
+        $this->assertSame(69206016, iniBytes('66M'));
+        $this->assertSame(8 * 1024, iniBytes('8k'));
+        $this->assertSame(2 * 1024 ** 3, iniBytes(' 2G '));
+        $this->assertSame(8388608, iniBytes('8388608'));
+        $this->assertSame(0, iniBytes(''));
+    }
+
+    public function test_emailed_parts_skip_signature_logos_and_report_what_cannot_come_in(): void
+    {
+        $file = '#microsoft.graph.fileAttachment';
+        [$take, $problems] = inboundAttachmentPlan([
+            ['@odata.type' => $file, 'name' => 'image001.jpg', 'size' => 16868, 'isInline' => true],      // signature logo
+            ['@odata.type' => $file, 'name' => 'image002.png', 'size' => 180000, 'isInline' => true],     // pasted screenshot
+            ['@odata.type' => $file, 'name' => 'proposal.pdf', 'size' => 2000000, 'isInline' => false],
+            ['@odata.type' => $file, 'name' => 'video.mp4', 'size' => UPLOAD_MAX_SIZE + 1, 'isInline' => false],
+            ['@odata.type' => '#microsoft.graph.itemAttachment', 'name' => 'FW: invoice', 'size' => 9000, 'isInline' => false],
+        ]);
+        $this->assertSame(['image002.png', 'proposal.pdf'], array_column($take, 'name'));
+        $this->assertSame([
+            'File too large (max ' . formatFileSize(UPLOAD_MAX_SIZE) . '): video.mp4',
+            "Attached emails and cloud links can't be added: FW: invoice",
+        ], $problems);
+    }
+
     public function test_a_good_upload_has_no_problems(): void
     {
         $_FILES['attachments'] = [

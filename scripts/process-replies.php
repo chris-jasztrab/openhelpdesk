@@ -30,6 +30,11 @@ require_once ROOT_DIR . '/src/CronRun.php';
 loadEnv(ROOT_DIR . '/.env');
 CronRun::boot($argv ?? []);
 
+// Emailed files follow the web upload rules; this script skips src/bootstrap.php.
+define('UPLOAD_MAX_SIZE', (int) env('UPLOAD_MAX_SIZE', '20971520'));
+define('UPLOAD_ALLOWED_TYPES', array_map('trim', explode(',', env('UPLOAD_ALLOWED_TYPES', 'application/pdf,image/jpeg,image/png'))));
+define('ATTACHMENT_STORAGE_PATH', ROOT_DIR . '/storage/attachments/');
+
 // ─── Logging helper ───────────────────────────────────────────────────────────
 function logMsg(string $level, string $msg): void
 {
@@ -144,7 +149,9 @@ foreach ($messages as $msg) {
             $senderUser = createEmailUser($db, $fromAddr, $fromName);
         }
 
-        createTicketFromEmail($db, (int) $senderUser['id'], $subject, extractGraphBody($msg));
+        $newTicketId = createTicketFromEmail($db, (int) $senderUser['id'], $subject, extractGraphBody($msg));
+        reportEmailAttachmentProblems($db, $newTicketId, $fromAddr, $fromName,
+            importEmailAttachments($db, $accessToken, $mailbox, $msg, $newTicketId, null, (int) $senderUser['id']), messageAuthFailed($msg));
 
         markMessageRead($accessToken, $mailbox, $msgId);
         $processed++;
@@ -233,6 +240,8 @@ foreach ($messages as $msg) {
             $note->execute([$ticketId, "An email reply from {$fromAddr} was opened as ticket #{$newTicketId} — {$why}."]);
         }
         logMsg('INFO', "  Reply opened as Ticket #{$newTicketId}: {$why}.");
+        reportEmailAttachmentProblems($db, $newTicketId, $fromAddr, $fromName,
+            importEmailAttachments($db, $accessToken, $mailbox, $msg, $newTicketId, null, (int) $user['id']), $authFailed);
 
         markMessageRead($accessToken, $mailbox, $msgId);
         $processed++;
@@ -260,11 +269,15 @@ foreach ($messages as $msg) {
     }
 
     // ── Insert timeline comment (none for a commands-only email) ──────────────
+    $timelineId = null;
     if (trim($body) !== '') {
         $db->prepare(
             'INSERT INTO ticket_timeline (ticket_id, user_id, action, details, is_internal) VALUES (?, ?, ?, ?, 0)'
         )->execute([$ticketId, $user['id'], 'comment', $body]);
+        $timelineId = (int) $db->lastInsertId();
         logMsg('INFO', "  Added reply from {$fromAddr} to Ticket #{$ticketId} ✓");
+        reportEmailAttachmentProblems($db, $ticketId, $fromAddr, $fromName,
+            importEmailAttachments($db, $accessToken, $mailbox, $msg, $ticketId, $timelineId, (int) $user['id']), $authFailed);
         // Same agent alert as a portal comment — an emailed reply used to land silently.
         if (!$senderIsStaff) {
             notifyAgentRequesterReplied($db, $ticketId, $body);
@@ -359,6 +372,105 @@ function createTicketFromEmail(PDO $db, int $userId, string $subject, string $bo
 }
 
 /**
+ * Bring an inbound email's files onto the ticket under the same rules as a web
+ * upload (attachmentUploadProblem). Returns why any file was left out.
+ */
+function importEmailAttachments(PDO $db, string $token, string $mailbox, array $msg, int $ticketId, ?int $timelineId, int $userId): array
+{
+    // hasAttachments is false for inline-only mail, so also look when the body references cid: images.
+    if (empty($msg['hasAttachments']) && stripos((string) ($msg['body']['content'] ?? ''), 'cid:') === false) {
+        return [];
+    }
+    $base = 'https://graph.microsoft.com/v1.0/users/' . $mailbox . '/messages/' . rawurlencode((string) $msg['id']) . '/attachments';
+    $list = json_decode((string) curlGet($base . '?$select=id,name,contentType,size,isInline', ["Authorization: Bearer {$token}"]), true);
+    if (!is_array($list['value'] ?? null)) {
+        return ['The attachments could not be read from the email'];
+    }
+    [$take, $problems] = inboundAttachmentPlan($list['value']);
+    if ($take && CronRun::isDryRun()) {
+        CronRun::noteSkipped('downloading ' . count($take) . " attachment(s) onto ticket #{$ticketId}");
+        return $problems;
+    }
+    if ($take && !is_dir(ATTACHMENT_STORAGE_PATH)) {
+        mkdir(ATTACHMENT_STORAGE_PATH, 0755, true);
+    }
+
+    foreach ($take as $a) {
+        $name = (string) $a['name'];
+        $tmp  = (string) tempnam(ATTACHMENT_STORAGE_PATH, 'inbound_');
+        $size = graphDownload($base . '/' . rawurlencode((string) $a['id']) . '/$value', $token, $tmp) ? (int) filesize($tmp) : -1;
+        $why  = $size < 0
+            ? "Could not be downloaded: {$name}"
+            : attachmentUploadProblem(['tmp_name' => $tmp, 'error' => UPLOAD_ERR_OK, 'name' => $name, 'size' => $size]);
+        if ($why !== null) {
+            $problems[] = $why;
+        } elseif (ticketHasFile($db, $ticketId, $tmp)) {
+            logMsg('INFO', "  {$name} is already on Ticket #{$ticketId} — not added again.");
+        } else {
+            $mime   = (string) mime_content_type($tmp);
+            $stored = uniqid('att_', true) . '.' . safeUploadExtension($mime, $name);
+            $final  = ATTACHMENT_STORAGE_PATH . $stored;
+            if (rename($tmp, $final)) {
+                // Cron runs as root on prod: hand the file to the web user, like every other attachment.
+                @chmod($final, 0644);
+                @chown($final, fileowner(ATTACHMENT_STORAGE_PATH));
+                @chgrp($final, filegroup(ATTACHMENT_STORAGE_PATH));
+                saveAttachments($db, $ticketId, $timelineId, $userId, [[
+                    'original_name' => mb_substr($name, 0, 255),
+                    'stored_name'   => $stored,
+                    'mime_type'     => $mime,
+                    'file_size'     => $size,
+                ]]);
+                logMsg('INFO', "  Attached {$name} to Ticket #{$ticketId}.");
+                continue;
+            }
+            $problems[] = "Could not be stored: {$name}";
+        }
+        @unlink($tmp);
+    }
+    return $problems;
+}
+
+/**
+ * Tell staff (internal note) and the sender (email) which emailed files weren't
+ * added. No email when the sender failed authentication: a spoofed From would
+ * turn this into a way to mail strangers.
+ */
+function reportEmailAttachmentProblems(PDO $db, int $ticketId, string $toEmail, string $toName, array $problems, bool $authFailed): void
+{
+    if (!$problems) {
+        return;
+    }
+    $list = '• ' . implode("\n• ", $problems);
+    $db->prepare("INSERT INTO ticket_timeline (ticket_id, user_id, action, details, is_internal) VALUES (?, NULL, 'internal_note', ?, 1)")
+       ->execute([$ticketId, "Files in an email from {$toEmail} were not added:\n{$list}"]);
+    logMsg('WARN', '  ' . count($problems) . " file(s) not added to Ticket #{$ticketId}: " . implode('; ', $problems));
+    if ($authFailed) {
+        return;
+    }
+
+    $stmt = $db->prepare('SELECT subject FROM tickets WHERE id = ?');
+    $stmt->execute([$ticketId]);
+    $subject = (string) $stmt->fetchColumn();
+    $sender  = findEmailUser($db, $toEmail);
+    $panel   = $sender !== null && roleIsStaff($sender['role']) ? 'agent' : 'portal';
+
+    $html = renderEmail('ticket-updated', [
+        'ticketId'    => $ticketId,
+        'subject'     => $subject,
+        'message'     => "Your email was added to ticket #{$ticketId}, but these files were not:\n\n{$list}\n\n"
+                       . 'Files can be up to ' . formatFileSize(UPLOAD_MAX_SIZE) . ' each, of these types: ' . allowedUploadExtensions() . '. '
+                       . 'For anything else, reply with a OneDrive or SharePoint link to it instead.',
+        'authorName'  => 'the help desk',
+        'ticketUrl'   => rtrim(env('APP_URL', ''), '/') . "/{$panel}/tickets/{$ticketId}",
+        'introText'   => 'Some files from your email could not be added.',
+        'buttonLabel' => 'View Ticket',
+        'footerText'  => 'You can reply to this email: your reply is added to the ticket.',
+    ]);
+    sendMail($toEmail, $toName, "[Ticket #{$ticketId}] Files not added: {$subject}", $html, '', $ticketId);
+}
+
+/**
  * Did this inbound message fail sender authentication (a spoofed From)?
  *
  * Exchange Online stamps an `Authentication-Results` header on every message it
@@ -445,7 +557,7 @@ function getUnreadMessages(string $token, string $mailbox): ?array
     $url = 'https://graph.microsoft.com/v1.0/users/' . $mailbox
          . '/mailFolders/Inbox/messages'
          . '?$filter=isRead%20eq%20false'
-         . '&$select=id,subject,from,body,bodyPreview,internetMessageHeaders'
+         . '&$select=id,subject,from,body,bodyPreview,internetMessageHeaders,hasAttachments'
          . '&$top=50'
          . '&$orderby=receivedDateTime%20asc';
 

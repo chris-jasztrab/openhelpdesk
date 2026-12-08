@@ -165,6 +165,35 @@ function graphRequest(string $method, string $url, array $headers = [], string $
 }
 
 /**
+ * Stream a Graph binary (e.g. an attachment's /$value) straight into $path, so
+ * a 48 MB file never sits in memory. The stall limit in GRAPH_CURL_LIMITS still
+ * applies; the overall cap is long enough for the upload limit on a slow line.
+ */
+function graphDownload(string $url, string $token, string $path): bool
+{
+    $fh = fopen($path, 'wb');
+    if ($fh === false) {
+        return false;
+    }
+    $ch = curl_init($url);
+    curl_setopt_array($ch, GRAPH_CURL_LIMITS + [
+        CURLOPT_FILE       => $fh,
+        CURLOPT_HTTPHEADER => ["Authorization: Bearer {$token}"],
+        CURLOPT_TIMEOUT    => 300,
+    ]);
+    $ok     = curl_exec($ch) !== false;
+    $status = (int) curl_getinfo($ch, CURLINFO_HTTP_CODE);
+    $error  = curl_error($ch);
+    curl_close($ch);
+    fclose($fh);
+    if (!$ok || $status !== 200) {
+        logMsg('ERROR', "Graph download failed (HTTP {$status}) {$error}");
+        return false;
+    }
+    return true;
+}
+
+/**
  * Request an OAuth2 access token using the client-credentials grant.
  * Returns the bearer token, or null on failure.
  */

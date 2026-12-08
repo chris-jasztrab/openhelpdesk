@@ -11,6 +11,15 @@ To release a new version: update `config/version.php`, add a dated entry below u
 
 ---
 
+## 2.251.0 — 2026-12-08
+
+### Added
+- **Files sent by email now reach the ticket.** Until now, emailed replies and emailed new tickets brought in only their text, and every attached file was dropped without a word. Attached files are now added to the ticket, on the reply they came with, under the same size and type rules as a web upload. Screenshots pasted into the message body come in too. Small inline images under 20 KB, which are almost always signature logos, are skipped, and a file that's already on the ticket (for example an image re-quoted in a later reply) isn't added a second time.
+- **The sender is told when a file can't be added.** If an emailed file is too large, of a type that isn't allowed, an attached email or a cloud link, the sender gets a short email naming the file and listing what's accepted, and staff see an internal note on the ticket. No email goes out when the message failed sender authentication.
+
+### Fixed
+- **Sending several files that add up past the server's limit no longer loses the reply.** Each send has an overall limit (66 MB on our server), and going over it used to throw the whole form away with only "Invalid request." Picking files now removes any that would push the send over the limit, says which ones and why, and keeps the rest. If a send still arrives too large, the page explains what happened instead of showing "Invalid request."
+
 ## 2.250.1 — 2026-12-08
 
 ### Fixed

@@ -96,6 +96,23 @@ if (!headers_sent()) {
     );
 }
 
+// A request over post_max_size reaches PHP with $_POST and $_FILES emptied, so
+// every form reported it as a bare "Invalid request." and the reply was lost
+// without saying why (e.g. several files adding up past 66 MB). Say so first.
+$postMax = iniBytes((string) ini_get('post_max_size'));
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && $postMax > 0 && (int) ($_SERVER['CONTENT_LENGTH'] ?? 0) > $postMax) {
+    $tooMuch = 'That was too much to send at once: the limit is ' . formatFileSize($postMax)
+             . ' per send, all files together. Nothing was saved. Send the files in smaller batches.';
+    if (str_starts_with((string) parse_url($_SERVER['REQUEST_URI'], PHP_URL_PATH), '/api/')) {
+        http_response_code(413);
+        header('Content-Type: application/json');
+        exit(json_encode(['error' => $tooMuch]));
+    }
+    flash('error', $tooMuch);
+    $back = (string) parse_url((string) ($_SERVER['HTTP_REFERER'] ?? ''), PHP_URL_PATH);
+    redirect(str_starts_with($back, '/') && !str_starts_with($back, '//') ? $back : '/');
+}
+
 // Create router, load routes, dispatch
 $router = new Router();
 require ROOT_DIR . '/src/routes.php';

@@ -1871,6 +1871,12 @@ function inlineImagesToAttachments(string $html, &$saved = null, &$rejected = nu
     return $result;
 }
 
+/** Bytes from a php.ini size such as "66M" (ini_parse_quantity() needs PHP 8.2; we support 8.0). */
+function iniBytes(string $value): int
+{
+    return (int) $value * 1024 ** (int) strpos(' KMG', strtoupper(substr(trim($value), -1)));
+}
+
 function formatFileSize(int $bytes): string
 {
     if ($bytes >= 1048576) {
@@ -9198,6 +9204,54 @@ function inboundReplyNewTicketReason(?array $ticket, ?array $sender, bool $sende
         return 'closed';
     }
     return null;
+}
+
+/**
+ * Which parts of an inbound email (Graph's attachment list, no contentBytes) to
+ * download, as [take, problems]. Small inline images are skipped silently: a
+ * 2026-12-08 sample of 80 helpdesk inbox messages had 27 carrying only 1–17 KB
+ * signature logos. Attached emails and cloud links can't be stored as files.
+ */
+function inboundAttachmentPlan(array $parts): array
+{
+    $take = $problems = [];
+    foreach ($parts as $a) {
+        $name = (string) ($a['name'] ?? 'attachment');
+        $size = (int) ($a['size'] ?? 0);
+        if (!empty($a['isInline']) && $size < 20 * 1024) {
+            continue; // ponytail: size heuristic for signature logos; ticketHasFile() catches a bigger logo's repeats
+        }
+        if (($a['@odata.type'] ?? '') !== '#microsoft.graph.fileAttachment') {
+            $problems[] = "Attached emails and cloud links can't be added: {$name}";
+        } elseif ($size > UPLOAD_MAX_SIZE) {
+            // Graph's size runs a few hundred bytes over the file's own; close enough to skip the download.
+            $problems[] = 'File too large (max ' . formatFileSize(UPLOAD_MAX_SIZE) . "): {$name}";
+        } else {
+            $take[] = $a;
+        }
+    }
+    return [$take, $problems];
+}
+
+/** Is this exact file already on the ticket? Email replies re-carry quoted images. */
+function ticketHasFile(PDO $db, int $ticketId, string $path): bool
+{
+    $stmt = $db->prepare('SELECT stored_name FROM ticket_attachments WHERE ticket_id = ? AND file_size = ?');
+    $stmt->execute([$ticketId, filesize($path)]);
+    $hash = sha1_file($path);
+    foreach ($stmt->fetchAll(PDO::FETCH_COLUMN) as $stored) {
+        $existing = ATTACHMENT_STORAGE_PATH . basename((string) $stored);
+        if (is_file($existing) && sha1_file($existing) === $hash) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/** "pdf, jpg, png …" for the file types this install accepts. */
+function allowedUploadExtensions(): string
+{
+    return implode(', ', array_unique(array_map(fn (string $m): string => safeUploadExtension($m, ''), UPLOAD_ALLOWED_TYPES)));
 }
 
 /**

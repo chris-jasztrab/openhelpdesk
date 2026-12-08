@@ -616,20 +616,31 @@
        (name="attachments[]"): all of them are stored against UPLOAD_MAX_SIZE.
        Capture phase, so the page's own change handlers (thumbnails, floor photo
        queues) already see the trimmed list. */
+    <?php $postMax = iniBytes((string) ini_get('post_max_size')); ?>
     (function () {
         var max = <?= (int) UPLOAD_MAX_SIZE ?>, limit = <?= json_encode(formatFileSize(UPLOAD_MAX_SIZE)) ?>;
+        // Everything in one send must also fit PHP's post_max_size, or PHP drops the
+        // whole form. ponytail: 2 MB is left for the text; bootstrap.php reports the rest.
+        var perSend = <?= $postMax > 0 ? $postMax - 2097152 : 'Infinity' ?>, sendLimit = <?= json_encode(formatFileSize(max($postMax, 0))) ?>;
+        function label(f) { return f.name + ' (' + (f.size / 1048576).toFixed(1) + ' MB)'; }
         document.addEventListener('change', function (e) {
             var input = e.target;
             if (!input.matches || !input.matches('input[type=file][name="attachments[]"]')) return;
-            var keep = new DataTransfer(), big = [];
-            Array.prototype.forEach.call(input.files, function (f) {
-                if (f.size > max) big.push(f.name + ' (' + (f.size / 1048576).toFixed(1) + ' MB)');
-                else keep.items.add(f);
+            var total = 0;
+            if (input.form) Array.prototype.forEach.call(input.form.querySelectorAll('input[type=file]'), function (o) {
+                if (o !== input) Array.prototype.forEach.call(o.files, function (f) { total += f.size; });
             });
-            if (!big.length) return;
+            var keep = new DataTransfer(), big = [], over = [];
+            Array.prototype.forEach.call(input.files, function (f) {
+                if (f.size > max) big.push(label(f));
+                else if (total + f.size > perSend) over.push(label(f));
+                else { keep.items.add(f); total += f.size; }
+            });
+            if (!big.length && !over.length) return;
             input.files = keep.files;
-            alert('Too large to attach (limit ' + limit + ' per file):\n\n' + big.join('\n')
-                + '\n\nIt was removed. Shrink it, or share a link to it instead.');
+            alert((big.length ? 'Too large to attach (limit ' + limit + ' per file):\n' + big.join('\n') + '\n\n' : '')
+                + (over.length ? 'Too much to send at once (limit ' + sendLimit + ' per send, all files together):\n' + over.join('\n') + '\n\n' : '')
+                + 'Those were removed. Shrink them, send them in another reply, or share a link instead.');
         }, true);
     })();
     </script>
