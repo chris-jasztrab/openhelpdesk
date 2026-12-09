@@ -443,7 +443,7 @@ Requesters always see their own requests, whatever the type.
 | Resolved | Closed | — |
 | Closed | Closed | — |
 
-A ticket in **Waiting on Customer** moves back to Open (the default status for new tickets) by itself when its requester replies by portal, email, API or Teams, or edits it on the portal. Replies from anyone else leave it where it is.
+A ticket in **Waiting on Customer** moves back to Open (the default status for new tickets) by itself when its requester replies by portal, email, API or Teams (or from the agent/admin ticket page, when the requester is staff), or edits it on the portal. Replies from anyone else leave it where it is.
 
 You can add custom statuses, reorder them by dragging, deactivate them, and choose which status is the default for new, resolved and closed tickets. A status's slug is permanent once created. Built-in statuses can be deactivated but not deleted. A status that tickets or rules still use can't be removed until those are reassigned.
 

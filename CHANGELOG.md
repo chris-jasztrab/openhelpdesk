@@ -11,6 +11,11 @@ To release a new version: update `config/version.php`, add a dated entry below u
 
 ---
 
+## 2.252.1 — 2026-12-09
+
+### Fixed
+- **A staff member's reply to their own Waiting on Customer ticket now puts it back to Open.** Requesters who also have an agent or admin login reply from the staff ticket page, not the portal, and that page never ran the 2.252.0 check, so their tickets stayed in Waiting on Customer. The agent, admin and floor-view reply forms now run it too. As before, only the ticket's requester triggers it: a staff member replying to someone else's ticket, or adding an internal note, leaves the status alone.
+
 ## 2.252.0 — 2026-12-08
 
 ### Changed

@@ -322,6 +322,7 @@ $router->post('/agent/floor/tickets/{id}/action', function (array $p) {
         if ($attachments) saveAttachments($db, $id, $timelineId, $userId, $attachments);
 
         if (!$isInternal) {
+            reopenOnRequesterReply($db, $id, $userId); // staff can be the requester too
             notifyTicketCreator($db, $id, $message, Auth::fullName());
             notifyCcUsers($db, $id, $message, Auth::fullName());
             notifyWatchers($db, $id, $message, Auth::fullName());
@@ -517,6 +518,7 @@ $router->post('/portal/floor/tickets/{id}/action', function (array $p) {
         $attachments = !empty($_FILES['attachments']['name'][0] ?? null) ? handleAttachmentUploads('attachments') : [];
         if ($attachments) saveAttachments($db, $id, $timelineId, $uid, $attachments);
 
+        reopenOnRequesterReply($db, $id, $uid);
         notifyCcUsers($db, $id, $message, Auth::fullName());
         notifyAgentRequesterReplied($db, $id, $message);
 

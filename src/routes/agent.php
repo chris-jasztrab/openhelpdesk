@@ -2340,6 +2340,7 @@ $router->post('/agent/tickets/{id}/comment', function (array $p) {
 
     // Email the ticket creator for non-internal comments
     if (!$isInternal) {
+        reopenOnRequesterReply($db, $id, Auth::id()); // staff can be the requester too
         notifyTicketCreator($db, $id, $message, Auth::fullName());
         notifyCcUsers($db, $id, $message, Auth::fullName());
         notifyWatchers($db, $id, $message, Auth::fullName());
