@@ -393,7 +393,21 @@ $groupBar = static function (array $extra = [], string $before = '') use ($tab, 
         <?php endforeach; ?>
     </select>
     <button type="submit" class="btn btn-sm btn-outline-secondary">Apply</button>
-    <a href="<?= $csvUrl ?>" class="btn btn-sm btn-outline-secondary ms-auto"><i class="bi bi-download me-1"></i>CSV</a>
+    <div class="ms-auto d-flex gap-2">
+        <div class="dropdown">
+            <button type="button" class="btn btn-sm btn-outline-secondary dropdown-toggle" data-bs-toggle="dropdown" data-bs-auto-close="outside" aria-expanded="false"><i class="bi bi-layout-three-columns me-1"></i>CSV columns</button>
+            <div class="dropdown-menu dropdown-menu-end p-2" style="min-width:15rem;max-height:60vh;overflow:auto;">
+                <?php foreach ($cols as $k => [$colLabel]): ?>
+                <div class="form-check">
+                    <input class="form-check-input" type="checkbox" name="cols[]" value="<?= e($k) ?>" id="col-<?= e($k) ?>" <?= in_array($k, $picked, true) ? 'checked' : '' ?>>
+                    <label class="form-check-label small" for="col-<?= e($k) ?>"><?= e($colLabel) ?></label>
+                </div>
+                <?php endforeach; ?>
+                <div class="form-text">Name, category, <?= e(strtolower($loc)) ?> and the other asset details are the asset's current values.</div>
+            </div>
+        </div>
+        <button type="submit" name="export" value="csv" class="btn btn-sm btn-outline-secondary"><i class="bi bi-download me-1"></i>CSV</button>
+    </div>
 </form>
 <div class="d-flex flex-wrap gap-2 mb-3">
     <?php foreach ($byAction as $k => $n): ?>

@@ -70,6 +70,20 @@ class InventoryReportsTest extends TestCase
         }
     }
 
+    public function test_activity_csv_has_the_chosen_columns(): void
+    {
+        $head = $this->csvRows('/inventory/reports?tab=activity&from=2020-01-01&export=csv')[0];
+        $this->assertContains('Name', $head, 'name is on by default');
+        $this->assertContains('Category', $head, 'category is on by default');
+        $this->assertNotContains('Serial', $head, 'serial is off by default');
+
+        $rows = $this->csvRows('/inventory/reports?tab=activity&from=2020-01-01&export=csv&cols[]=category&cols[]=tag&cols[]=bogus&cols[]=serial');
+        $this->assertSame(['Tag', 'Serial', 'Category'], $rows[0], 'chosen columns in their fixed order, unknown keys dropped');
+        foreach (array_slice($rows, 1) as $row) {
+            $this->assertCount(3, $row);
+        }
+    }
+
     public function test_portal_is_kept_out(): void
     {
         $this->assertForbidden($this->get($this->portalClient(), '/inventory/reports', follow: false));

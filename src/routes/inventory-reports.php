@@ -89,6 +89,34 @@ function inventoryHistoryFields(array $d): array
     return is_array($d['changes'] ?? null) ? array_keys($d['changes']) : (isset($d['warranty_end']) ? ['warranty_end'] : []);
 }
 
+/**
+ * Columns the Activity CSV offers: key => [heading, on by default, value from
+ * (history row, its details, the asset as assetSelect() returns it now)].
+ */
+function inventoryActivityColumns(): array
+{
+    return [
+        'when'         => ['When', true, static fn($h, $d, $a) => $h['created_at']],
+        'tag'          => ['Tag', true, static fn($h, $d, $a) => $h['asset_tag']],
+        'name'         => ['Name', true, static fn($h, $d, $a) => $a['name'] ?? ''],
+        'serial'       => ['Serial', false, static fn($h, $d, $a) => $a['serial'] ?? ''],
+        'model'        => ['Model', true, static fn($h, $d, $a) => $h['model_name']],
+        'category'     => ['Category', true, static fn($h, $d, $a) => $a['category_name'] ?? ''],
+        'manufacturer' => ['Manufacturer', false, static fn($h, $d, $a) => $a['manufacturer_name'] ?? ''],
+        'status'       => ['Status', false, static fn($h, $d, $a) => $a ? Assets::statusLabel($a) : ''],
+        'location'     => [label('location.singular'), false, static fn($h, $d, $a) => $a['location_name'] ?? ''],
+        'assigned'     => ['Assigned To', false, static fn($h, $d, $a) => $a ? Assets::assigneeLabel($a) : ''],
+        'action'       => ['Action', true, static fn($h, $d, $a) => $h['action']],
+        'what'         => ['What', true, static fn($h, $d, $a) => html_entity_decode(strip_tags(Assets::historyText((string) $h['action'], $d)), ENT_QUOTES)],
+        'audited_at'   => ['Audited at', false, static fn($h, $d, $a) => $d['at']['name'] ?? ''],
+        'expected'     => ['Expected at', false, static fn($h, $d, $a) => $d['expected']['name'] ?? ''],
+        'next_audit'   => ['Next audit', false, static fn($h, $d, $a) => $d['next'] ?? ''],
+        'fields'       => ['Fields changed', true, static fn($h, $d, $a) => implode(', ', inventoryHistoryFields($d))],
+        'by'           => ['By', true, static fn($h, $d, $a) => $h['user_name'] ?: $h['actor_name']],
+        'note'         => ['Note', true, static fn($h, $d, $a) => $d['note'] ?? ''],
+    ];
+}
+
 function inventoryReportCsv(string $name, array $head, array $rows): never
 {
     header('Content-Type: text/csv; charset=utf-8');
@@ -239,17 +267,27 @@ $router->get('/inventory/reports', function () {
         $sql    = "SELECT h.*, a.asset_tag, m.name AS model_name, CONCAT(u.first_name, ' ', u.last_name) AS user_name
                    FROM asset_history h JOIN assets a ON a.id = h.asset_id JOIN asset_models m ON m.id = a.model_id
                    LEFT JOIN users u ON u.id = h.user_id WHERE {$where} ORDER BY h.created_at DESC, h.id DESC";
+        $cols   = inventoryActivityColumns();
+        $picked = array_values(array_intersect(array_keys($cols), array_filter((array) ($_GET['cols'] ?? []), 'is_string')))
+            ?: array_keys(array_filter($cols, static fn($c) => $c[1]));
         if ($csv) {
             $s = $db->prepare($sql);
             $s->execute($params);
-            $out = [];
-            foreach ($s as $h) {
-                $d     = $h['details'] ? (json_decode((string) $h['details'], true) ?: []) : [];
-                $out[] = [$h['created_at'], $h['asset_tag'], $h['model_name'], $h['action'],
-                    html_entity_decode(strip_tags(Assets::historyText((string) $h['action'], $d)), ENT_QUOTES),
-                    implode(', ', inventoryHistoryFields($d)), $h['user_name'] ?: $h['actor_name'], $d['note'] ?? ''];
+            $history = $s->fetchAll();
+            $assets  = [];
+            if ($ids = array_values(array_unique(array_column($history, 'asset_id')))) {
+                $a = $db->prepare(assetSelect() . ' WHERE a.id IN (' . implode(',', array_fill(0, count($ids), '?')) . ')');
+                $a->execute($ids);
+                foreach ($a as $r) {
+                    $assets[$r['id']] = $r;
+                }
             }
-            inventoryReportCsv("activity-{$from}-to-{$to}", ['When', 'Tag', 'Model', 'Action', 'What', 'Fields changed', 'By', 'Note'], $out);
+            $out = [];
+            foreach ($history as $h) {
+                $d     = $h['details'] ? (json_decode((string) $h['details'], true) ?: []) : [];
+                $out[] = array_map(static fn($k) => $cols[$k][2]($h, $d, $assets[$h['asset_id']] ?? null), $picked);
+            }
+            inventoryReportCsv("activity-{$from}-to-{$to}", array_map(static fn($k) => $cols[$k][0], $picked), $out);
         }
         $count = $db->prepare('SELECT h.action, COUNT(*) AS n FROM asset_history h WHERE h.created_at >= ? AND h.created_at < ? + INTERVAL 1 DAY GROUP BY h.action ORDER BY n DESC');
         $count->execute([$from, $to]);
@@ -260,7 +298,8 @@ $router->get('/inventory/reports', function () {
         $page     = max(1, min($pages, (int) requestScalar('page', '1')));
         $s = $db->prepare($sql . " LIMIT {$perPage} OFFSET " . (($page - 1) * $perPage));
         $s->execute($params);
-        $data += ['history' => $s->fetchAll(), 'byAction' => $byAction, 'from' => $from, 'to' => $to, 'action' => $action, 'total' => $total, 'page' => $page, 'pages' => $pages];
+        $data += ['history' => $s->fetchAll(), 'byAction' => $byAction, 'from' => $from, 'to' => $to, 'action' => $action, 'total' => $total, 'page' => $page, 'pages' => $pages,
+            'cols' => $cols, 'picked' => $picked];
     }
 
     if ($tab === 'quality') {

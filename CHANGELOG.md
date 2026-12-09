@@ -11,6 +11,11 @@ To release a new version: update `config/version.php`, add a dated entry below u
 
 ---
 
+## 2.253.0 — 2026-12-09
+
+### Added
+- **Choose the columns on the inventory Activity CSV.** Inventory › Reports › Activity has a new **CSV columns** menu next to the CSV button. Tick what you want in the download: the asset's name, serial, category, manufacturer, status, location and who it's assigned to, plus audit details (where it was audited, where it was expected and the next audit date), alongside the existing When, Tag, Model, Action, What, Fields changed, By and Note. Name and category are on by default. The download keeps your date range and action filter, so picking **Audit** gives an audit report with the columns you chose. Asset details show the asset as it is now, not as it was when the activity happened.
+
 ## 2.252.1 — 2026-12-09
 
 ### Fixed
