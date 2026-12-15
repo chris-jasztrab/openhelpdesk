@@ -11,6 +11,12 @@ To release a new version: update `config/version.php`, add a dated entry below u
 
 ---
 
+## 2.253.1 — 2026-12-15
+
+### Fixed
+- **A tab whose sign-in has expired no longer shows your tickets.** A tab left open while the computer slept, or one the browser put to sleep, could show the ticket list (or whatever was open) for a moment before jumping to the sign-in page. Now, if a tab hasn't been in touch with the server for more than three minutes, it shows a blank "Checking you're still signed in…" screen as soon as you return to it. The page comes back once the server confirms you're still signed in; if you aren't, you go to the sign-in page, and back to the same page after signing in. A tab you can see also goes to the sign-in page within 30 seconds of the session ending, for example after you sign out in another tab.
+- **The installed app no longer keeps copies of helpdesk pages in the browser.** The offline support saved a copy of every page you opened (ticket lists, tickets) in the browser's storage, and signing out didn't remove them. Pages are no longer saved, and copies saved by earlier versions are deleted the next time the browser loads the app. Without a connection you now get the offline page instead of the last copy.
+
 ## 2.253.0 — 2026-12-09
 
 ### Added

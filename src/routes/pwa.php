@@ -46,7 +46,6 @@ $router->get('/sw.js', function () {
 const APP_NAME = {$appNameJs};
 const VERSION = {$versionJs};
 const STATIC_CACHE  = 'ld-static-' + VERSION;
-const RUNTIME_CACHE = 'ld-runtime-' + VERSION;
 const OFFLINE_URL   = '/offline';
 
 // Pre-cache the bare minimum (same-origin only) so the offline shell
@@ -77,7 +76,7 @@ self.addEventListener('install', (event) => {
 self.addEventListener('activate', (event) => {
     event.waitUntil(
         caches.keys().then((keys) => Promise.all(
-            keys.filter((k) => k !== STATIC_CACHE && k !== RUNTIME_CACHE)
+            keys.filter((k) => k !== STATIC_CACHE) // also drops the old ld-runtime-* page copies
                 .map((k) => caches.delete(k))
         )).then(() => self.clients.claim())
     );
@@ -129,19 +128,14 @@ self.addEventListener('fetch', (event) => {
 
     if (isUncacheable(url)) return;
 
-    // Navigations: network-first, fall back to last cached HTML, then
-    // to the offline shell. Lets staff keep reading the last screen
-    // they had open even when wifi blips.
+    // Navigations: network, else the offline shell. Pages are never
+    // cached: they are one person's tickets, sent no-store, and a stored
+    // copy would outlive the session and sign-out on a shared machine.
     if (req.mode === 'navigate') {
         event.respondWith((async () => {
             try {
-                const fresh = await fetch(req);
-                const copy = fresh.clone();
-                caches.open(RUNTIME_CACHE).then((c) => c.put(req, copy)).catch(() => null);
-                return fresh;
+                return await fetch(req);
             } catch (e) {
-                const cached = await caches.match(req);
-                if (cached) return cached;
                 const offline = await caches.match(OFFLINE_URL);
                 if (offline) return offline;
                 return new Response('Offline', { status: 503, statusText: 'Offline' });

@@ -565,25 +565,55 @@
 
        sendBeacon to /api/presence/leave on pagehide clears the row
        promptly when the tab closes (so the user disappears from the list
-       within seconds rather than waiting for the window to expire). */
+       within seconds rather than waiting for the window to expire).
+
+       Session lock: a ping that comes back redirected means the session is
+       gone (expired, or signed out in another tab), so the tab reloads itself
+       and the server sends it to /login, then back here after sign-in. A tab
+       the browser froze or the machine slept through stops pinging, and its
+       session can die while the old page is still in it: on coming back after
+       staleMs without a confirmed ping, a cover hides the page before it is
+       painted and lifts only once the server says the session is alive. */
     (function () {
         var url = '/api/presence';
         var leaveUrl = '/api/presence/leave';
         var intervalMs = 30000;
+        var staleMs = 180000; // > the ~60s a hidden tab's throttled timers allow, < PHP's default 24-min session.gc_maxlifetime
+        var lastOk = Date.now();
+        var cover = null;
 
         function ping() {
             try {
                 fetch(url, { method: 'POST', credentials: 'same-origin', cache: 'no-store', keepalive: true })
-                    .catch(function () { /* swallow; offline is fine */ });
+                    .then(function (r) {
+                        if (r.redirected && /^\/login\b/.test(new URL(r.url).pathname)) { location.replace(location.href); return; }
+                        if (!r.ok) return;
+                        lastOk = Date.now();
+                        if (cover) { cover.remove(); cover = null; }
+                    })
+                    .catch(function () { /* swallow; offline is fine — the next ping retries */ });
             } catch (e) { /* ignore */ }
+        }
+
+        function returned() {
+            if (document.visibilityState !== 'visible') return;
+            if (!cover && Date.now() - lastOk > staleMs) {
+                cover = document.createElement('div');
+                cover.id = 'ldSessionCover';
+                cover.className = 'position-fixed top-0 start-0 w-100 h-100 bg-body d-flex align-items-center justify-content-center text-muted';
+                cover.style.zIndex = '2147483647';
+                cover.setAttribute('role', 'status');
+                cover.textContent = 'Checking you’re still signed in…';
+                document.body.appendChild(cover);
+            }
+            ping();
         }
 
         ping();
         setInterval(ping, intervalMs);
 
-        document.addEventListener('visibilitychange', function () {
-            if (document.visibilityState === 'visible') ping();
-        });
+        document.addEventListener('visibilitychange', returned);
+        window.addEventListener('pageshow', function (e) { if (e.persisted) returned(); });
 
         window.addEventListener('pagehide', function () {
             try {
